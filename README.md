@@ -23,6 +23,23 @@ A block is `codec number + bytes`. A number is never reused; a reader that meets
 | 3 | columns + zstd 9 | 0.64 KB/page, x15 |
 | 4 | columns + brotli 5 | — |
 
+## Files
+
+`archiveFile(src, dest)` keeps a file of any kind in an archive of 1 MB chunks, each compressed only when that saves 5 %
+or more (zstd 3), each with SHA-256, the whole file too. `extractFile` checks every chunk and the whole file and names a
+damaged chunk instead of handing out a broken file. `archiveInfo` reads only the manifest at the end.
+
+Measured with `bench/archive.ts`:
+
+| File | Size | Archive | Chunks compressed | Pack / unpack |
+|---|---|---|---|---|
+| Crawled pages (JSON lines) | 9.2 MB | 0.73 MB (x12.6) | 10 of 10 | 367 / 281 MB/s |
+| Video (mp4) | 5.7 MB | 5.67 MB (x1, stored) | 0 of 6 | 251 / 363 MB/s |
+| Audio (PCM wav) | 2.5 MB | 2.52 MB (x1) | 0 of 3 | 243 / 211 MB/s |
+
+Video and images are compressed already: they are stored and cost no compression time. Raw audio does not shrink with a
+general compressor; that needs an audio codec (FLAC-style prediction, about half the size), which this does not have.
+
 ## Columns
 
 A batch is turned inside out: one typed column per key (booleans as bits, integers as zigzag varints, ISO times as
