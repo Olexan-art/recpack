@@ -1,0 +1,283 @@
+// The columnar layout: a batch of records turned inside out, one typed column per key, so the same key's values sit
+// together (the same status codes, the same menu links, the same header values) where a compressor finds them.
+// Designed and measured by a research pass over a real crawl (1000 pages of one site): with zstd it takes 0.55-0.62 KB
+// a page where the same records as JSON lines with zstd take 0.70.
+//
+// Lossless: JSON.stringify(decode(encode(recs))) === JSON.stringify(recs) for any JSON values, key order included.
+//
+// Batch:  "R" "P" version | count | table length used | new strings (front-coded) | the records as one object column
+// Column: u8 type, then the type's data (below). Objects keep their key orders as shapes and recurse per key.
+import { FormatError, Reader, Writer } from "./bytes.js";
+
+const T = { JSON: 0, BOOL: 1, INT: 2, NUM: 3, STR: 4, SDICT: 5, URL: 6, ARR: 7, URLLIST: 8, OBJ: 9, NULLABLE: 10, DERIVE: 11, ISO: 12, RELDATE: 13, HEX: 14, B64: 15 } as const;
+const VERSION = 1;
+
+type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+type Obj = { [k: string]: Json };
+
+/**
+ * What a kind of record lets the layout leave out: fields that usually equal a function of fields decoded before them
+ * (stored as "equal" bits plus the exceptions), the keys to decode first, and a date header kept as seconds from a
+ * time field. A profile changes size only, never what comes back. Its id is written in each batch.
+ */
+export interface Profile {
+  id: number;
+  first: string[];
+  derive: Record<string, (root: Obj) => Json | undefined>;
+  /** "headers.date" style paths whose HTTP dates are kept as seconds from the root's `timeBase` ISO time. */
+  relDates: string[];
+  timeBase?: string;
+}
+
+export const GENERIC: Profile = { id: 0, first: [], derive: {}, relDates: [] };
+
+/** Crawled pages (GLLmolfar's PageRecord): which fields repeat others, measured on all 1000 records of the sample. */
+export const PAGE: Profile = {
+  id: 1,
+  first: ["crawledAt", "url", "title", "metaDescription", "wordCount"],
+  derive: {
+    finalUrl: (r) => r.url, canonical: (r) => r.url,
+    titleLength: (r) => (typeof r.title === "string" ? r.title.length : undefined),
+    metaDescriptionLength: (r) => (typeof r.metaDescription === "string" ? r.metaDescription.length : undefined),
+    rawWordCount: (r) => r.wordCount,
+    "social.ogTitle": (r) => r.title, "social.ogDescription": (r) => r.metaDescription, "social.ogUrl": (r) => r.url,
+  },
+  relDates: ["headers.date"], timeBase: "crawledAt",
+};
+
+export const PROFILES: Record<number, Profile> = { 0: GENERIC, 1: PAGE };
+
+interface Ctx { table: string[]; tableMap: Map<string, number>; local: Map<string, number>; localList: string[]; profile: Profile }
+
+const isPlain = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
+const URL_RE = /^https?:\/\//;
+const HEX_RE = /^(?:[0-9a-f]{2}){4,}$/;
+const B64_RE = /^[A-Za-z0-9+/]{16,}={0,2}$/;
+const ISO_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+/** Sets a key as an own property, "__proto__" included (a plain assignment would change the object's prototype). */
+const put = (o: Obj, k: string, v: Json) => { if (k === "__proto__") Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); else o[k] = v; };
+
+function urlId(ctx: Ctx, s: string): number {
+  let id = ctx.tableMap.get(s); if (id !== undefined) return id;
+  id = ctx.local.get(s); if (id !== undefined) return id;
+  id = ctx.table.length + ctx.localList.length; ctx.local.set(s, id); ctx.localList.push(s); return id;
+}
+
+function unionKeys(shapes: string[][], top: boolean, ctx: Ctx): string[] {
+  const seen = new Set<string>(), out: string[] = [];
+  if (top) for (const k of ctx.profile.first) if (shapes.some((s) => s.includes(k))) { seen.add(k); out.push(k); }
+  for (const s of shapes) for (const k of s) if (!seen.has(k)) { seen.add(k); out.push(k); }
+  return out;
+}
+
+function encObj(w: Writer, objs: Obj[], path: string, roots: (Obj | null)[] | null, ctx: Ctx) {
+  const top = path === "";
+  const shapeId = new Map<string, number>(), shapes: string[][] = [], ids = new Array<number>(objs.length);
+  for (let i = 0; i < objs.length; i++) {
+    const ks = Object.keys(objs[i]), key = ks.join("\u0001");
+    let id = shapeId.get(key); if (id === undefined) { id = shapes.length; shapeId.set(key, id); shapes.push(ks); }
+    ids[i] = id;
+  }
+  w.vu(shapes.length);
+  for (const s of shapes) { w.vu(s.length); for (const k of s) w.str(k); }
+  if (shapes.length > 1) for (const id of ids) w.vu(id);
+  const sets = shapes.map((s) => new Set(s));
+  for (const k of unionKeys(shapes, top, ctx)) {
+    const vals: Json[] = [], rs: (Obj | null)[] = [];
+    for (let i = 0; i < objs.length; i++) if (sets[ids[i]].has(k)) { vals.push(objs[i][k]); rs.push(top ? objs[i] : roots ? roots[i] : null); }
+    encCol(w, vals, top ? k : path + "." + k, top || roots ? rs : null, ctx, false);
+  }
+}
+
+function decObj(r: Reader, n: number, path: string, roots: (Obj | null)[] | null, ctx: Ctx): Obj[] {
+  const top = path === "";
+  const ns = r.count(), shapes: string[][] = [];
+  for (let i = 0; i < ns; i++) { const l = r.count(), s: string[] = []; for (let j = 0; j < l; j++) s.push(r.str()); shapes.push(s); }
+  if (!ns && n) throw new FormatError("no shape");
+  const ids = new Array<number>(n).fill(0);
+  if (ns > 1) for (let i = 0; i < n; i++) { ids[i] = r.vu(); if (ids[i] >= ns) throw new FormatError("bad shape"); }
+  const sets = shapes.map((s) => new Set(s));
+  const tmp: Obj[] = new Array(n); for (let i = 0; i < n; i++) tmp[i] = {};
+  for (const k of unionKeys(shapes, top, ctx)) {
+    const idx: number[] = [], rs: (Obj | null)[] = [];
+    for (let i = 0; i < n; i++) if (sets[ids[i]].has(k)) { idx.push(i); rs.push(top ? tmp[i] : roots ? roots[i] : null); }
+    const vals = decCol(r, idx.length, top ? k : path + "." + k, top || roots ? rs : null, ctx, false);
+    for (let j = 0; j < idx.length; j++) put(tmp[idx[j]], k, vals[j]);
+  }
+  const out: Obj[] = new Array(n);
+  for (let i = 0; i < n; i++) { const o: Obj = {}, t = tmp[i]; for (const k of shapes[ids[i]]) put(o, k, t[k]); out[i] = o; }
+  return out;
+}
+
+function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | null, ctx: Ctx, noDerive: boolean): void {
+  const n = vals.length; if (!n) return;
+  const fn = Object.hasOwn(ctx.profile.derive, path) ? ctx.profile.derive[path] : undefined;
+  if (fn && !noDerive && roots) {
+    const eq = new Array<boolean>(n), ex: Json[] = [];
+    for (let i = 0; i < n; i++) { const r = roots[i], e = r ? fn(r) : undefined; eq[i] = e !== undefined && e === vals[i]; if (!eq[i]) ex.push(vals[i]); }
+    w.u8(T.DERIVE); w.bits(eq); encCol(w, ex, path, null, ctx, true); return;
+  }
+  let allStr = true, allBool = true, allInt = true, allNum = true, allArr = true, allObj = true, anyNull = false;
+  for (const v of vals) {
+    const t = typeof v;
+    if (v === null) { anyNull = true; continue; }
+    if (t !== "string") allStr = false;
+    if (t !== "boolean") allBool = false;
+    if (t !== "number") { allNum = false; allInt = false; } else if (!Number.isSafeInteger(v) || Object.is(v, -0)) allInt = false;
+    if (!Array.isArray(v)) allArr = false;
+    if (!isPlain(v)) allObj = false;
+  }
+  if (anyNull) {
+    const pres = vals.map((v) => v !== null);
+    w.u8(T.NULLABLE); w.bits(pres);
+    encCol(w, vals.filter((v) => v !== null), path, roots ? roots.filter((_, i) => pres[i]) : null, ctx, noDerive); return;
+  }
+  if (allBool) { w.u8(T.BOOL); w.bits(vals as boolean[]); return; }
+  if (allInt) { w.u8(T.INT); for (const v of vals as number[]) w.vs(v); return; }
+  if (allNum) { w.u8(T.NUM); for (const v of vals as number[]) w.str(String(v)); return; }
+  if (allStr) {
+    const ss = vals as string[];
+    if (ss.every((s) => ISO_RE.test(s) && new Date(Date.parse(s)).toISOString() === s)) {
+      w.u8(T.ISO); let p = 0; for (const s of ss) { const m = Date.parse(s); w.vs(m - p); p = m; } return;
+    }
+    const base = ctx.profile.timeBase;
+    if (base && roots && ctx.profile.relDates.includes(path)) {
+      const d = ss.map((s, i) => {
+        const m = Date.parse(s), b = roots[i]?.[base], c = typeof b === "string" ? Date.parse(b) : NaN;
+        return Number.isFinite(m) && Number.isFinite(c) && new Date(m).toUTCString() === s ? m / 1000 - Math.floor(c / 1000) : null;
+      });
+      if (d.every((x) => x !== null && Number.isSafeInteger(x))) { w.u8(T.RELDATE); for (const x of d) w.vs(x as number); return; }
+    }
+    if (ss.every((s) => URL_RE.test(s))) { w.u8(T.URL); for (const s of ss) w.vu(urlId(ctx, s)); return; }
+    if (ss.every((s) => HEX_RE.test(s))) { w.u8(T.HEX); for (const s of ss) w.bytes(Buffer.from(s, "hex")); return; }
+    if (ss.every((s) => B64_RE.test(s) && Buffer.from(s, "base64").toString("base64") === s)) { w.u8(T.B64); for (const s of ss) w.bytes(Buffer.from(s, "base64")); return; }
+    const uniq = new Map<string, number>(); for (const s of ss) if (!uniq.has(s)) uniq.set(s, uniq.size);
+    if (n >= 4 && uniq.size * 2 <= n) { w.u8(T.SDICT); w.vu(uniq.size); for (const s of uniq.keys()) w.str(s); if (uniq.size > 1) for (const s of ss) w.vu(uniq.get(s)!); return; }
+    w.u8(T.STR); for (const s of ss) w.str(s); return;
+  }
+  if (allArr) {
+    const as = vals as Json[][];
+    if (as.some((a) => a.length) && as.every((a) => a.every((s) => typeof s === "string" && URL_RE.test(s)))) {
+      // lists of links: each kept as what it shares with the previous one at its start and end, plus its middle
+      w.u8(T.URLLIST); let prev: number[] = [];
+      for (const a of as) {
+        const cur = (a as string[]).map((s) => urlId(ctx, s));
+        let p = 0; const m = Math.min(prev.length, cur.length);
+        while (p < m && prev[p] === cur[p]) p++;
+        let s = 0; while (s < m - p && prev[prev.length - 1 - s] === cur[cur.length - 1 - s]) s++;
+        w.vu(p); w.vu(s); w.vu(cur.length - p - s);
+        for (let i = p; i < cur.length - s; i++) w.vu(cur[i]);
+        prev = cur;
+      }
+      return;
+    }
+    w.u8(T.ARR); let tot = 0; for (const a of as) { w.vu(a.length); tot += a.length; }
+    const flat: Json[] = new Array(tot); let k = 0; for (const a of as) for (const x of a) flat[k++] = x;
+    encCol(w, flat, path + "[]", null, ctx, true); return;
+  }
+  if (allObj) { w.u8(T.OBJ); encObj(w, vals as Obj[], path, roots, ctx); return; }
+  w.u8(T.JSON); w.str(JSON.stringify(vals));
+}
+
+function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null, ctx: Ctx, noDerive: boolean): Json[] {
+  if (!n) return [];
+  const t = r.u8(), out: Json[] = new Array(n);
+  const urlOf = (id: number): string => {
+    const s = id < ctx.table.length ? ctx.table[id] : ctx.localList[id - ctx.table.length];
+    if (s === undefined) throw new FormatError("bad string id"); return s;
+  };
+  const rootOf = (i: number): Obj => { const x = roots?.[i]; if (!x) throw new FormatError("no root"); return x; };
+  switch (t) {
+    case T.DERIVE: {
+      const fn = Object.hasOwn(ctx.profile.derive, path) ? ctx.profile.derive[path] : undefined; if (!fn || noDerive) throw new FormatError("bad derive");
+      const eq = r.bits(n); let c = 0; for (const b of eq) if (!b) c++;
+      const ex = decCol(r, c, path, null, ctx, true); let j = 0;
+      for (let i = 0; i < n; i++) { if (eq[i]) { const v = fn(rootOf(i)); if (v === undefined) throw new FormatError("bad derive"); out[i] = v; } else out[i] = ex[j++]; }
+      return out;
+    }
+    case T.NULLABLE: {
+      const pres = r.bits(n); let c = 0; for (const b of pres) if (b) c++;
+      const inner = decCol(r, c, path, roots ? roots.filter((_, i) => pres[i]) : null, ctx, noDerive); let j = 0;
+      for (let i = 0; i < n; i++) out[i] = pres[i] ? inner[j++] : null;
+      return out;
+    }
+    case T.JSON: { const v = JSON.parse(r.str()); if (!Array.isArray(v) || v.length !== n) throw new FormatError("bad json column"); return v; }
+    case T.BOOL: { const b = r.bits(n); for (let i = 0; i < n; i++) out[i] = !!b[i]; return out; }
+    case T.INT: for (let i = 0; i < n; i++) out[i] = r.vs(); return out;
+    case T.NUM: for (let i = 0; i < n; i++) out[i] = Number(r.str()); return out;
+    case T.ISO: { let p = 0; for (let i = 0; i < n; i++) { p += r.vs(); out[i] = new Date(p).toISOString(); } return out; }
+    case T.RELDATE: {
+      const base = ctx.profile.timeBase; if (!base) throw new FormatError("no time base");
+      for (let i = 0; i < n; i++) { const b = rootOf(i)[base]; out[i] = new Date((Math.floor(Date.parse(String(b)) / 1000) + r.vs()) * 1000).toUTCString(); }
+      return out;
+    }
+    case T.URL: for (let i = 0; i < n; i++) out[i] = urlOf(r.vu()); return out;
+    case T.HEX: for (let i = 0; i < n; i++) out[i] = r.bytes().toString("hex"); return out;
+    case T.B64: for (let i = 0; i < n; i++) out[i] = r.bytes().toString("base64"); return out;
+    case T.SDICT: {
+      const u = r.count(), d: string[] = []; for (let i = 0; i < u; i++) d.push(r.str());
+      if (!u) throw new FormatError("empty dictionary");
+      for (let i = 0; i < n; i++) { const v = u > 1 ? d[r.vu()] : d[0]; if (v === undefined) throw new FormatError("bad dictionary id"); out[i] = v; }
+      return out;
+    }
+    case T.STR: for (let i = 0; i < n; i++) out[i] = r.str(); return out;
+    case T.URLLIST: {
+      let prev: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const p = r.vu(), s = r.vu(), m = r.count();
+        if (p + s > prev.length) throw new FormatError("bad list");
+        r.spend(p + s);
+        const cur = new Array<number>(p + m + s);
+        for (let k = 0; k < p; k++) cur[k] = prev[k];
+        for (let k = 0; k < m; k++) cur[p + k] = r.vu();
+        for (let k = 0; k < s; k++) cur[p + m + k] = prev[prev.length - s + k];
+        out[i] = cur.map(urlOf); prev = cur;
+      }
+      return out;
+    }
+    case T.ARR: {
+      const lens = new Array<number>(n); let tot = 0; for (let i = 0; i < n; i++) { lens[i] = r.count(); tot += lens[i]; }
+      const flat = decCol(r, tot, path + "[]", null, ctx, true); let k = 0;
+      for (let i = 0; i < n; i++) { out[i] = flat.slice(k, k + lens[i]); k += lens[i]; }
+      return out;
+    }
+    case T.OBJ: return decObj(r, n, path, roots, ctx);
+  }
+  throw new FormatError("bad column type " + t);
+}
+
+/**
+ * Records to the columnar batch. `table` is a string table both sides already hold (a crawl's addresses, say); a batch
+ * refers into it and carries only the strings it adds. Empty: the batch stands alone.
+ */
+export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[] } = {}): Buffer {
+  const recs = JSON.parse(JSON.stringify(records)) as Json[]; // the JSON form is what comes back: undefined, NaN, Dates
+  if (!recs.every(isPlain)) throw new TypeError("records must be objects");
+  const table = opts.table ?? [], profile = opts.profile ?? GENERIC;
+  const ctx: Ctx = { table, tableMap: new Map(table.map((s, i) => [s, i])), local: new Map(), localList: [], profile };
+  const body = new Writer(); encObj(body, recs as Obj[], "", null, ctx);
+  const w = new Writer();
+  w.u8(0x52); w.u8(0x50); w.u8(VERSION); w.vu(profile.id); w.vu(recs.length); w.vu(table.length); w.vu(ctx.localList.length);
+  let prev = "";
+  for (const s of ctx.localList) { let p = 0; const m = Math.min(prev.length, s.length, 255); while (p < m && prev.charCodeAt(p) === s.charCodeAt(p)) p++; w.vu(p); w.str(s.slice(p)); prev = s; }
+  w.raw(body.out());
+  return w.out();
+}
+
+/** The strings a batch added to the table (to extend a shared table once the other side has the batch). */
+export function decodeColumns(buf: Buffer, opts: { table?: string[] } = {}): { records: unknown[]; added: string[] } {
+  const r = new Reader(buf);
+  if (r.u8() !== 0x52 || r.u8() !== 0x50) throw new FormatError("not a recpack column batch");
+  const ver = r.u8(); if (ver !== VERSION) throw new FormatError("column version " + ver);
+  const profile = PROFILES[r.vu()]; if (!profile) throw new FormatError("unknown profile");
+  const n = r.count(), tableLen = r.vu(), nl = r.count();
+  const full = opts.table ?? [];
+  if (tableLen > full.length) throw new FormatError("string table too short");
+  const table = tableLen < full.length ? full.slice(0, tableLen) : full;
+  const localList: string[] = []; let prev = "";
+  for (let i = 0; i < nl; i++) { const p = r.vu(); if (p > prev.length) throw new FormatError("bad prefix"); prev = prev.slice(0, p) + r.str(); localList.push(prev); }
+  const ctx: Ctx = { table, tableMap: new Map(), local: new Map(), localList, profile };
+  const records = decObj(r, n, "", null, ctx);
+  if (r.left) throw new FormatError("trailing bytes");
+  return { records, added: localList };
+}

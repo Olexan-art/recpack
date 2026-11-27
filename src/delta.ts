@@ -1,0 +1,81 @@
+// Delta against an earlier version of the same record (the previous crawl of the same site). Most pages do not change
+// between crawls; a research pass simulated it on 1000 real pages: an unchanged page costs about 29 bytes (x345), 10 %
+// changed about 100 bytes a page (x96).
+//
+// Two ways, one format:
+//  - patch(prev, cur): the full earlier record is at hand (the app's own store). Only the keys whose value changed go,
+//    plus the keys that went away and, when it changed, the key order.
+//  - digests(rec) / patchByDigests(digests, cur): the other side has only short digests of the earlier record (a helper
+//    crawling for a laptop gets them with the crawl's copy): the keys whose digest differs go whole.
+// A patch is a plain JSON object, so a batch of patches packs through columns like any records (unchanged keys are
+// simply absent: a page with nothing new is an empty object and costs a few bits).
+import { createHash } from "node:crypto";
+
+type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+type Obj = { [k: string]: Json };
+
+/** A record's change: `s` the changed or new keys with their values, `d` the keys removed, `o` the key order if it changed. */
+export interface Patch { s?: Obj; d?: string[]; o?: string[] }
+
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const put = (o: Obj, k: string, v: Json) => { if (k === "__proto__") Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); else o[k] = v; };
+
+/** What changed from `prev` to `cur` (both plain objects, compared in their JSON form). */
+export function patch(prev: object, cur: object): Patch {
+  const p = JSON.parse(JSON.stringify(prev)) as Obj, c = JSON.parse(JSON.stringify(cur)) as Obj;
+  const out: Patch = {}, s: Obj = {};
+  for (const k of Object.keys(c)) if (!Object.hasOwn(p, k) || !sameJson(p[k], c[k])) put(s, k, c[k]);
+  const d = Object.keys(p).filter((k) => !Object.hasOwn(c, k));
+  if (Object.keys(s).length) out.s = s;
+  if (d.length) out.d = d;
+  const order = Object.keys(c), kept = Object.keys(p).filter((k) => Object.hasOwn(c, k)).concat(Object.keys(c).filter((k) => !Object.hasOwn(p, k)));
+  if (order.join("\u0001") !== kept.join("\u0001")) out.o = order;
+  return out;
+}
+
+/**
+ * `prev` with the patch applied: the same JSON as the `cur` the patch was made from. A new object, but the values kept
+ * from `prev` are `prev`'s own (not copied: a crawl read whole spent half its time copying them); copy the result
+ * before changing anything inside it.
+ */
+export function applyPatch(prev: object, pt: Patch): Obj {
+  const p = prev as Obj, gone = new Set(pt.d ?? []), s = pt.s ?? {};
+  const keys = pt.o ?? Object.keys(p).filter((k) => !gone.has(k)).concat(Object.keys(s).filter((k) => !Object.hasOwn(p, k)));
+  const out: Obj = {};
+  for (const k of keys) {
+    if (Object.hasOwn(s, k)) put(out, k, s[k]);
+    else if (Object.hasOwn(p, k) && !gone.has(k)) put(out, k, p[k]);
+    else throw new Error("patch does not fit its record: " + k);
+  }
+  return out;
+}
+
+const GROUPS = 8;
+const groupOf = (k: string) => createHash("sha256").update(k).digest()[0] % GROUPS;
+
+/**
+ * A short digest of a record for the other side to say what changed: its keys fall in eight groups by name, each group
+ * hashed to 4 bytes (44 characters a record). Keys in `volatile` (they change at every fetch: the time, the answer's
+ * headers) are left out of the groups and always sent.
+ */
+export function digests(rec: object, volatile: readonly string[] = []): string {
+  const r = JSON.parse(JSON.stringify(rec)) as Obj, h = Array.from({ length: GROUPS }, () => createHash("sha256"));
+  for (const k of Object.keys(r).sort()) if (!volatile.includes(k)) h[groupOf(k)].update(k + "\u0000" + JSON.stringify(r[k]) + "\u0000");
+  return Buffer.concat(h.map((x) => x.digest().subarray(0, 4))).toString("base64");
+}
+
+/**
+ * The patch from what the other side holds (`digests` of its earlier record) to `cur`: the key order, the volatile keys,
+ * and every key of a group whose digest differs. The other side applies it to its own earlier record with applyPatch.
+ */
+export function patchByDigests(prevDigest: string, cur: object, volatile: readonly string[] = []): Patch {
+  const c = JSON.parse(JSON.stringify(cur)) as Obj, was = Buffer.from(prevDigest, "base64"), now = Buffer.from(digests(c, volatile), "base64");
+  const changed = new Set<number>();
+  for (let g = 0; g < GROUPS; g++) if (was.length !== now.length || !was.subarray(g * 4, g * 4 + 4).equals(now.subarray(g * 4, g * 4 + 4))) changed.add(g);
+  const s: Obj = {};
+  for (const k of Object.keys(c)) if (volatile.includes(k) || changed.has(groupOf(k))) put(s, k, c[k]);
+  return Object.keys(s).length ? { s, o: Object.keys(c) } : { o: Object.keys(c) };
+}
+
+export const isPatch = (v: unknown): v is Patch => isObj(v) && Object.keys(v).every((k) => k === "s" || k === "d" || k === "o");

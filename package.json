@@ -1,0 +1,18 @@
+{
+  "name": "@gllmolfar/recpack",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Compact, versioned blocks of JSON records: columnar binary layout plus zstd or brotli, decoded byte-exact. No dependencies beyond Node's zlib.",
+  "main": "src/index.ts",
+  "scripts": {
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "tsx": "4.20.6"
+  },
+  "engines": {
+    "node": ">=22.15"
+  },
+  "license": "UNLICENSED"
+}
