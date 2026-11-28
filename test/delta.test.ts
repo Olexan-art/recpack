@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { fileURLToPath } from "node:url";
 import { CODEC, applyPatch, digests, pack, patch, patchByDigests, unpack } from "../src/index.js";
 
 const same = (a: unknown, b: unknown) => assert.equal(JSON.stringify(a), JSON.stringify(b));
@@ -29,9 +31,11 @@ test("by digests: the other side has only 44 characters of the earlier record an
   same(applyPatch(prev, patchByDigests(d, changed, vol)), changed);
 });
 
-const SAMPLE = process.env.RECPACK_SAMPLE ?? "";
+// RECPACK_SAMPLE: a JSON-lines file of real pages (or .gz); by default the 200 anonymised pages kept with the tests
+const SAMPLE = process.env.RECPACK_SAMPLE || fileURLToPath(new URL("./fixtures/pages-200.jsonl.gz", import.meta.url));
+const sampleText = () => { const b = readFileSync(SAMPLE); return (SAMPLE.endsWith(".gz") ? gunzipSync(b) : b).toString("utf8"); };
 test("on real pages, a second crawl of the same site", { skip: !SAMPLE || !existsSync(SAMPLE) }, () => {
-  const recs = readFileSync(SAMPLE, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const recs = sampleText().split("\n").filter(Boolean).map((l) => JSON.parse(l));
   // the earlier crawl: the same pages with another fetch's time, speed and answer headers (as Fable's simulation)
   const earlier = recs.map((r, i) => { const o = recs[(i + 1) % recs.length]; return { ...r, crawledAt: o.crawledAt, responseMs: o.responseMs, headers: o.headers }; });
   const vol = ["crawledAt", "responseMs", "headers"];
@@ -44,10 +48,10 @@ test("on real pages, a second crawl of the same site", { skip: !SAMPLE || !exist
       full += pack(b, { codec: CODEC.COLUMNS_ZSTD }).bytes.length;
       const lp = b.map((r, k) => patch(e[k], r)), pl = pack(lp, { codec: CODEC.COLUMNS_ZSTD });
       local += pl.bytes.length;
-      (unpack(pl) as any[]).forEach((p, k) => same(applyPatch(e[k], p), b[k]));
+      (unpack(pl) as any[]).forEach((p, k) => { same(applyPatch(e[k], p), b[k]); });
       const rp = b.map((r, k) => patchByDigests(digests(e[k], vol), r, vol)), pr = pack(rp, { codec: CODEC.COLUMNS_ZSTD });
       remote += pr.bytes.length;
-      (unpack(pr) as any[]).forEach((p, k) => same(applyPatch(e[k], p), b[k]));
+      (unpack(pr) as any[]).forEach((p, k) => { same(applyPatch(e[k], p), b[k]); });
     }
     const per = (n: number) => `${(n / cur.length).toFixed(0)} B/page x${(raw / n).toFixed(0)}`;
     console.log(`${changedShare * 100}% changed: full ${per(full)}, patch ${per(local)}, by digests ${per(remote)}`);

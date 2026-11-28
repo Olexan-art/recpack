@@ -1,6 +1,6 @@
 {
   "name": "@gllmolfar/recpack",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "type": "module",
   "description": "Compact, versioned blocks of JSON records: columnar binary layout plus zstd or brotli, decoded byte-exact. No dependencies beyond Node's zlib.",
@@ -56,9 +56,11 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --import tsx --test test/*.test.ts",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "lint": "biome lint ."
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.6",
     "@types/node": "24.19.2",
     "tsx": "4.20.6",
     "typescript": "7.0.2"

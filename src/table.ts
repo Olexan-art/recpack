@@ -19,7 +19,7 @@ export type Column = ArrayLike<number> | string[];
 export type Table = Record<string, Column>;
 export type TableOptions = {
   /** Columns written as differences from the row before (sorted keys, slowly changing values). */
-  delta?: string[];
+  delta?: readonly string[];
   /** zstd level, 1..19 (default 9). */
   level?: number;
   /** Columns may differ in length (a table of rows beside its list of names and its daily totals, in one file). */

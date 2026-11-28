@@ -3,6 +3,14 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.3.1 - 2026-11-28
+
+- Golden vectors (`test/vectors`): column batches and tables written byte for byte as stored, blocks of every codec and an
+  archive of 1.3.0 read back. A red vector test is a format change, never a reason to regenerate.
+- 200 anonymised real pages kept with the tests (`test/fixtures/pages-200.jsonl.gz`): the two tests that skipped without
+  the research sample run every time (columns + zstd x14.6 on them).
+- Biome lint (`npm run lint`), clean; `TableOptions.delta` takes a readonly list.
+
 ## 1.3.0 - 2026-11-28
 
 - Builds to `dist/` (ESM, type declarations, source maps); `exports` with subpaths: `recpack`, `recpack/columns`,

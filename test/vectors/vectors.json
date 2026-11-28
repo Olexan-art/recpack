@@ -1,0 +1,12 @@
+{
+  "version": "1.3.0",
+  "columnsGeneric": "columns-generic.bin",
+  "columnsPage": "columns-page.bin",
+  "columnsShared": "columns-shared.bin",
+  "block1": "block-1.bin",
+  "block2": "block-2.bin",
+  "block3": "block-3.bin",
+  "block4": "block-4.bin",
+  "table": "table.bin",
+  "archive": "archive.rpa"
+}

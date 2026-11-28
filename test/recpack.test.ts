@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { fileURLToPath } from "node:url";
 import { CAPS, CODEC, FormatError, GENERIC, PAGE, bestCodec, decodeColumns, encodeColumns, pack, unpack } from "../src/index.js";
 
 const same = (a: unknown, b: unknown) => assert.equal(JSON.stringify(a), JSON.stringify(b));
@@ -32,7 +34,7 @@ test("columns: byte-exact JSON back, every awkward value and key order included"
     const { records } = decodeColumns(encodeColumns(recs, { profile }));
     same(records, recs);
     assert.equal(({} as any).polluted, undefined, "no prototype pollution");
-    assert.ok(Object.prototype.hasOwnProperty.call(records[0], "__proto__"));
+    assert.ok(Object.hasOwn(records[0] as object, "__proto__"));
   }
 });
 
@@ -68,9 +70,11 @@ test("codec choice follows what the other side says it decodes", () => {
 });
 
 // The research sample (1000 real pages of one site), when it is on this machine: columns must beat JSON + zstd.
-const SAMPLE = process.env.RECPACK_SAMPLE ?? "";
+// RECPACK_SAMPLE: a JSON-lines file of real pages (or .gz); by default the 200 anonymised pages kept with the tests
+const SAMPLE = process.env.RECPACK_SAMPLE || fileURLToPath(new URL("./fixtures/pages-200.jsonl.gz", import.meta.url));
+const sampleText = () => { const b = readFileSync(SAMPLE); return (SAMPLE.endsWith(".gz") ? gunzipSync(b) : b).toString("utf8"); };
 test("on real pages: smaller than JSON + zstd, byte-exact", { skip: !SAMPLE || !existsSync(SAMPLE) }, () => {
-  const recs = readFileSync(SAMPLE, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const recs = sampleText().split("\n").filter(Boolean).map((l) => JSON.parse(l));
   let json = 0, cols = 0, raw = 0;
   for (let i = 0; i < recs.length; i += 50) {
     const b = recs.slice(i, i + 50);
