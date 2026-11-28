@@ -8,5 +8,8 @@
   "block3": "block-3.bin",
   "block4": "block-4.bin",
   "table": "table.bin",
-  "archive": "archive.rpa"
+  "archive": "archive.rpa",
+  "columnsV2Shared": "columns-v2-shared.bin",
+  "block5": "block-5.bin",
+  "block6": "block-6.bin"
 }

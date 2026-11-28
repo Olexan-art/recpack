@@ -24,7 +24,14 @@ test("column batches: written byte for byte as stored, and read back", () => {
 });
 
 test("blocks of every codec written by 1.3.0 read back (compressed bytes may differ between zstd builds; reading may not)", () => {
-  for (const codec of [1, 2, 3, 4]) assert.equal(JSON.stringify(unpack({ codec, bytes: bin(v["block" + codec]) })), want, "codec " + codec);
+  for (const codec of [1, 2, 3, 4, 5, 6]) assert.equal(JSON.stringify(unpack({ codec, bytes: bin(v["block" + codec]) })), want, "codec " + codec);
+});
+
+test("column batch v2 (1.4): written byte for byte, read back, and refused under another shared table", () => {
+  const table = ["https://site.example/", "https://site.example/a"];
+  assert.ok(encodeColumns(INPUT, { profile: PAGE, table, version: 2 }).equals(bin(v.columnsV2Shared)));
+  assert.equal(JSON.stringify(decodeColumns(bin(v.columnsV2Shared), { table }).records), want);
+  assert.throws(() => decodeColumns(bin(v.columnsV2Shared), { table: [table[1], table[0]] }));
 });
 
 test("a table: written byte for byte as stored, and read back", () => {

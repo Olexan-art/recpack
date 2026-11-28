@@ -3,6 +3,17 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.4.0 - 2026-11-28
+
+- A registry of codecs (`Codec`, `registerCodec`): a new format is a new row; ids 1-63 the library's, 64-255 an
+  application's. `bestCodec(theirs, prefer)` takes an order.
+- Column batch version 2, as codecs 5 and 6: the header names the profile's and the shared table's hashes, so a decoder
+  with another profile or table refuses the batch instead of deriving other values or swapping addresses. Not preferred
+  by default yet (kept blocks of version 1 travel as they are); versions 1 and 2 are read.
+- Application profiles (ids 64 and up) passed to the decoder: `decodeColumns(buf, { profiles })`, `unpack(p, { profiles })`.
+- `packAsync`, `unpackAsync`: compression and decompression on zlib's thread pool.
+- Golden vectors for version 2 and codecs 5 and 6, added beside the 1.3.0 ones.
+
 ## 1.3.1 - 2026-11-28
 
 - Golden vectors (`test/vectors`): column batches and tables written byte for byte as stored, blocks of every codec and an

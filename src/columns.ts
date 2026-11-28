@@ -7,13 +7,15 @@
 //
 // Batch:  "R" "P" version | count | table length used | new strings (front-coded) | the records as one object column
 // Column: u8 type, then the type's data (below). Objects keep their key orders as shapes and recurse per key.
+import { createHash } from "node:crypto";
 import { FormatError, LONE_SURROGATE, Reader, Writer, ZIGZAG_MAX } from "./bytes.js";
 
 /** Objects and arrays nested deeper than this are kept as one JSON column (and a decoder refuses anything deeper). */
 export const MAX_DEPTH = 64;
 
 const T = { JSON: 0, BOOL: 1, INT: 2, NUM: 3, STR: 4, SDICT: 5, URL: 6, ARR: 7, URLLIST: 8, OBJ: 9, NULLABLE: 10, DERIVE: 11, ISO: 12, RELDATE: 13, HEX: 14, B64: 15 } as const;
-const VERSION = 1;
+/** Column batch versions: 1 (recpack 1.0) and 2 (1.4: the batch names its profile's and its shared table's hashes). */
+const VERSIONS = [1, 2];
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 type Obj = { [k: string]: Json };
@@ -49,6 +51,30 @@ export const PAGE: Profile = {
 };
 
 export const PROFILES: Record<number, Profile> = { 0: GENERIC, 1: PAGE };
+
+/**
+ * 1.4: a profile's fingerprint - its id, first keys, derived field names, relative dates and time base - as 4 bytes. A
+ * version 2 batch carries it, so a decoder holding another profile under the same id refuses the batch instead of
+ * deriving wrong values. (The derive functions themselves cannot be hashed: change a function, change its id.)
+ */
+export function profileHash(p: Profile): Buffer {
+  return createHash("sha256").update(JSON.stringify({ id: p.id, first: p.first, derive: Object.keys(p.derive).sort(), relDates: p.relDates, timeBase: p.timeBase ?? null })).digest().subarray(0, 4);
+}
+const tableHashes = new WeakMap<readonly string[], { len: number; hash: Buffer }>();
+/** 1.4: the first `len` strings of a shared table as 8 bytes (cached per table array while its length holds). */
+export function tableHash(table: readonly string[], len = table.length): Buffer {
+  const c = tableHashes.get(table);
+  if (c && c.len === len) return c.hash;
+  const hash = createHash("sha256").update(JSON.stringify(len === table.length ? table : table.slice(0, len))).digest().subarray(0, 8);
+  if (len === table.length) tableHashes.set(table, { len, hash });
+  return hash;
+}
+/** 1.4: profiles a decoder knows: the library's (0-63) and an application's own (64 and up). */
+export function profilesWith(extra: readonly Profile[] = []): Record<number, Profile> {
+  const all: Record<number, Profile> = { ...PROFILES };
+  for (const p of extra) { if (!Number.isInteger(p.id) || p.id < 64) throw new RangeError(`profile id ${p.id}: application profiles take 64 and up`); all[p.id] = p; }
+  return all;
+}
 
 /** encodeColumns cannot keep this record set as columns (pack() falls back to JSON lines, which can). */
 export class LoneKeyError extends TypeError {}
@@ -263,7 +289,7 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
  * Records to the columnar batch. `table` is a string table both sides already hold (a crawl's addresses, say); a batch
  * refers into it and carries only the strings it adds. Empty: the batch stands alone.
  */
-export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[] } = {}): Buffer {
+export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[]; version?: 1 | 2 } = {}): Buffer {
   const recs = JSON.parse(JSON.stringify(records)) as Json[]; // the JSON form is what comes back: undefined, NaN, Dates
   if (!recs.every(isPlain)) throw new TypeError("records must be objects");
   if ((recs as Obj[]).some((o) => Object.keys(o).some((k) => LONE_SURROGATE.test(k)))) throw new LoneKeyError("a record key holds a lone surrogate");
@@ -271,7 +297,10 @@ export function encodeColumns(records: unknown[], opts: { profile?: Profile; tab
   const ctx: Ctx = { table, tableMap: new Map(table.map((s, i) => [s, i])), local: new Map(), localList: [], profile, depth: 0 };
   const body = new Writer(); encObj(body, recs as Obj[], "", null, ctx);
   const w = new Writer();
-  w.u8(0x52); w.u8(0x50); w.u8(VERSION); w.vu(profile.id); w.vu(recs.length); w.vu(table.length); w.vu(ctx.localList.length);
+  const version = opts.version ?? 1;
+  w.u8(0x52); w.u8(0x50); w.u8(version); w.vu(profile.id); w.vu(recs.length); w.vu(table.length);
+  if (version === 2) { w.raw(profileHash(profile)); w.raw(tableHash(table)); }
+  w.vu(ctx.localList.length);
   let prev = "";
   for (const s of ctx.localList) { let p = 0; const m = Math.min(prev.length, s.length, 255); while (p < m && prev.charCodeAt(p) === s.charCodeAt(p)) p++; if (p > 0 && (s.charCodeAt(p - 1) & 0xfc00) === 0xd800) p--; w.vu(p); w.str(s.slice(p)); prev = s; }
   w.raw(body.out());
@@ -279,20 +308,29 @@ export function encodeColumns(records: unknown[], opts: { profile?: Profile; tab
 }
 
 /** The strings a batch added to the table (to extend a shared table once the other side has the batch). */
-export function decodeColumns(buf: Buffer, opts: { table?: string[]; maxValues?: number } = {}): { records: unknown[]; added: string[] } {
+export interface DecodeColumnsOptions { table?: string[]; maxValues?: number; /** 1.4: an application's own profiles (ids 64 and up) */ profiles?: readonly Profile[] }
+export function decodeColumns(buf: Buffer, opts: DecodeColumnsOptions = {}): { records: unknown[]; added: string[] } {
+  if (opts.profiles?.length) profilesWith(opts.profiles); // a misuse (an id under 64) is the caller's RangeError, not a broken batch
   try { return decode(buf, opts); } catch (e) {
     if (e instanceof FormatError) throw e;
     throw new FormatError("bad column batch: " + (e instanceof Error ? e.message : String(e)), { cause: e });
   }
 }
-function decode(buf: Buffer, opts: { table?: string[]; maxValues?: number }): { records: unknown[]; added: string[] } {
+function decode(buf: Buffer, opts: DecodeColumnsOptions): { records: unknown[]; added: string[] } {
   const r = new Reader(buf, opts.maxValues);
   if (r.u8() !== 0x52 || r.u8() !== 0x50) throw new FormatError("not a recpack column batch");
-  const ver = r.u8(); if (ver !== VERSION) throw new FormatError("column version " + ver);
-  const profile = PROFILES[r.vu()]; if (!profile) throw new FormatError("unknown profile");
-  const n = r.count(), tableLen = r.vu(), nl = r.count();
+  const ver = r.u8(); if (!VERSIONS.includes(ver)) throw new FormatError("column version " + ver);
+  const pid = r.vu(), known = opts.profiles?.length ? profilesWith(opts.profiles) : PROFILES;
+  const profile = Object.hasOwn(known, pid) ? known[pid] : undefined; if (!profile) throw new FormatError("unknown profile " + pid);
+  const n = r.count(), tableLen = r.vu();
   const full = opts.table ?? [];
   if (tableLen > full.length) throw new FormatError("string table too short");
+  if (ver === 2) {
+    const ph = Buffer.from(r.raw(4)), th = Buffer.from(r.raw(8));
+    if (!ph.equals(profileHash(profile))) throw new FormatError(`profile ${pid} differs from the one the batch was written with`);
+    if (!th.equals(tableHash(full, tableLen))) throw new FormatError("the shared string table differs from the one the batch was written with");
+  }
+  const nl = r.count();
   const table = tableLen < full.length ? full.slice(0, tableLen) : full;
   const localList: string[] = []; let prev = "";
   for (let i = 0; i < nl; i++) { const p = r.vu(); if (p > prev.length) throw new FormatError("bad prefix"); prev = prev.slice(0, p) + r.str(); localList.push(prev); }

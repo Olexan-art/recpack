@@ -48,6 +48,8 @@ export class Reader {
   vs(): number { const u = this.vu(); return u % 2 ? -(u + 1) / 2 : u / 2; }
   str(): string { const l = this.vu(); this.has(l); const s = this.b.toString("utf8", this.p, this.p + l); this.p += l; return s; }
   bytes(): Buffer { const l = this.vu(); this.has(l); const s = this.b.subarray(this.p, this.p + l); this.p += l; return s; }
+  /** Exactly n bytes, no length before them. */
+  raw(n: number): Buffer { this.has(n); const s = this.b.subarray(this.p, this.p + n); this.p += n; return s; }
   bits(n: number): Uint8Array {
     const nb = (n + 7) >> 3; this.has(nb);
     const a = new Uint8Array(n);

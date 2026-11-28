@@ -22,23 +22,31 @@ A block is a codec number carried beside the bytes (pvlink puts it in the frame 
 |---|---|
 | 1 | zstd (level 9) of the records as JSON lines (`\n` between records) |
 | 2 | brotli (quality 5) of the same |
-| 3 | zstd (level 9) of a column batch |
-| 4 | brotli (quality 5) of a column batch |
+| 3 | zstd (level 9) of a column batch, version 1 |
+| 4 | brotli (quality 5) of a column batch, version 1 |
+| 5 | zstd (level 9) of a column batch, version 2 (1.4) |
+| 6 | brotli (quality 5) of a column batch, version 2 (1.4) |
+| 64-255 | an application's own codecs (`registerCodec`) |
 
-Peers say what they decode as `"rp1"`…`"rp4"`; `bestCodec` prefers 3, 4, 1, 2. Decoders refuse output past `maxBytes`
+Peers say what they decode as `"rp1"`…`"rp6"`; `bestCodec` prefers 3, 4, 1, 2 by default (an order the caller may pass); codecs 5 and 6 are used when asked for. Decoders refuse output past `maxBytes`
 (default 64 MiB) and batches making more than `maxValues` values (default 20 million).
 
 ## Column batch (codecs 3, 4)
 
 ```
-"R" "P" | version u8 (1) | profile id vu | record count vu | shared table length vu | new strings count vu
+"R" "P" | version u8 (1 or 2) | profile id vu | record count vu | shared table length vu
+| version 2 only: profile hash, 4 bytes | shared table hash, 8 bytes
+| new strings count vu
 | new strings, front-coded: for each, vu prefix length shared with the previous string, then str of the rest
 | the records, as one object column (below)
 ```
 
 Strings referred to by id (URL columns, link lists) are numbered: the shared table first (a table both sides already
 hold, of which the batch uses the first `shared table length`), then the new strings in order. A writer never cuts a
-prefix between the two halves of a surrogate pair. A decoder refuses a shared table shorter than the batch says.
+prefix between the two halves of a surrogate pair. A decoder refuses a shared table shorter than the batch says. **Version 2** also names, in its header, the first 4 bytes of
+SHA-256 over the profile's JSON fingerprint (`{ id, first, derive: sorted names, relDates, timeBase }`) and the first 8
+bytes of SHA-256 over `JSON.stringify` of the shared table's used prefix; a decoder whose profile or table differs refuses
+the batch, where version 1 would have derived other values or swapped addresses silently.
 
 **Object column** (`OBJ` body, and the records themselves):
 
@@ -79,7 +87,8 @@ have one, nesting past 64. A top-level key with a lone surrogate cannot be a sha
 **Profiles.** 0 GENERIC (nothing derived). 1 PAGE: `first` = crawledAt, url, title, metaDescription, wordCount;
 derived: finalUrl, canonical, social.ogUrl = url; titleLength, metaDescriptionLength = lengths; rawWordCount =
 wordCount; social.ogTitle = title; social.ogDescription = metaDescription; relative date `headers.date` from crawledAt.
-A profile changes size only, never what comes back. Profile ids are frozen; 0–63 are the library's, 64+ applications'.
+A profile changes size only, never what comes back. Profile ids are frozen; 0–63 are the library's, 64+ applications'
+(passed to the decoder: `decodeColumns(buf, { profiles })`, `unpack(p, { profiles })`).
 
 ## Tables (`packTable`, "RPT1")
 
