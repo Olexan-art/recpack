@@ -117,7 +117,9 @@ chunk: u32 LE (data length + 1) | codec u8 (0 stored, 1 zstd level 3) | data
 manifest: { name, mime, size, sha256, chunk, chunks: [{ at, len, raw, codec, sha256 }] }
 ```
 
-A chunk is compressed only when that saves at least 5 %. Readers check, before using any field: chunks one after another
+A chunk is compressed only when that saves at least 5 %. (1.9) With `cdc: { min, avg, max }` in the manifest the chunks are
+content-defined (FastCDC: a 32-bit gear hash, masks of log2(avg)+2 and log2(avg)-2 top bits before and after avg) and any
+chunk may be short; `chunk` is then max. Readers check, before using any field: chunks one after another
 from byte 4, none past the manifest, nothing between them and the manifest; every chunk `raw = chunk` but the last;
 sizes adding up to `size`; codecs 0 or 1; SHA-256 as 64 lowercase hex; chunk size at most 64 MiB, manifest at most
 64 MiB. Extraction writes `dest.part` and renames it once every chunk and the whole file match.

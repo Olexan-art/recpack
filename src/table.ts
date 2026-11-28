@@ -116,12 +116,12 @@ export type UnpackedTable = { rows: number; cols: Record<string, number[] | stri
  * rather than taking the memory. Unknown kinds, short columns and trailing bytes are a FormatError.
  */
 /** 1.5: what one table may make: rows a column (100 million), bytes a column once inflated (512 MiB), columns (10 000). */
-export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[] }
-type Limits = { maxRows: number; maxBytes: number; total: number; only: Set<string> | null };
+export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (no boxing: a third of the memory on large tables) */ typed?: boolean }
+type Limits = { maxRows: number; maxBytes: number; total: number; only: Set<string> | null; typed?: boolean };
 /** The header, each column's packed bytes and the limits: nothing inflated yet. */
 function readTable(buf: Buffer, opts: number | UnpackTableOptions): { meta: Meta; packed: Buffer[]; L: Limits } {
   const o = typeof opts === "number" ? { maxRows: opts } : opts;
-  const L: Limits = { maxRows: o.maxRows ?? 100_000_000, maxBytes: o.maxBytes ?? 512 * 1024 * 1024, total: o.maxTotalBytes ?? 2 * 1024 * 1024 * 1024, only: o.columns ? new Set(o.columns) : null };
+  const L: Limits = { maxRows: o.maxRows ?? 100_000_000, typed: !!o.typed, maxBytes: o.maxBytes ?? 512 * 1024 * 1024, total: o.maxTotalBytes ?? 2 * 1024 * 1024 * 1024, only: o.columns ? new Set(o.columns) : null };
   const maxColumns = o.maxColumns ?? 10_000;
   if (buf.length < 4 || !buf.subarray(0, 4).equals(MAGIC)) throw new FormatError("not a table");
   const r = new Reader(buf.subarray(4));
@@ -191,14 +191,14 @@ function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => 
       set(c.name, expand(s) as number[] | string[]);
     } else if (c.kind === "f64") {
       if (cr.left !== rows * 8) throw new FormatError(`column ${c.name}: wrong length`);
-      const off = cr.p, a: number[] = new Array(rows); for (let k = 0; k < rows; k++) a[k] = body.readDoubleLE(off + k * 8);
+      const off = cr.p, a = (L.typed && !pres ? new Float64Array(rows) : new Array<number>(rows)) as number[]; for (let k = 0; k < rows; k++) a[k] = body.readDoubleLE(off + k * 8);
       set(c.name, expand(a) as number[] | string[]); continue;
     } else if (c.kind === "bool") {
       const b = cr.bits(rows); set(c.name, expand(Array.from(b, (x) => x === 1)) as unknown as number[]);
     } else if (c.kind === "int" || c.kind === "dec") {
       const f = c.kind === "dec" ? 10 ** Number(c.scale) : 1;
       if (c.kind === "dec" && !(Number(c.scale) >= 1 && Number(c.scale) <= 6)) throw new FormatError(`column ${c.name}: bad scale`);
-      const a: number[] = new Array(rows); let last = 0;
+      const a = (L.typed && !pres ? new Float64Array(rows) : new Array<number>(rows)) as number[]; let last = 0;
       for (let k = 0; k < rows; k++) { const x = c.delta ? last + cr.vs() : cr.vs(); last = x; a[k] = f === 1 ? x : x / f; }
       set(c.name, expand(a) as number[] | string[]);
     } else throw new FormatError(`column ${c.name}: unknown kind ${String(c.kind)}`);

@@ -3,6 +3,14 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.9.0 - 2026-11-28
+
+- Content-defined chunks (FastCDC): `archiveFile(src, dest, { cdc: avg })` cuts where the bytes say (a rolling gear hash
+  meets a mask; chunks between avg/4 and avg*4), so an edit changes the chunks around it only. One byte added at the
+  start of a 16 MB file: 98 % of the chunks keep their SHA-256 (0 % with fixed chunks). The manifest says `cdc`; a reader
+  before 1.9 refuses such an archive. `cdcCut` is exported. (`archiveFileAsync` keeps fixed chunks for now.)
+- `unpackTable(buf, { typed: true })`: number columns without nulls come back as `Float64Array`.
+
 ## 1.8.0 - 2026-11-28
 
 - Tables: boolean columns (a bit a row), and nulls in any column (a bit a row says which rows hold a value; the column

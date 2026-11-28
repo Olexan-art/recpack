@@ -23,7 +23,25 @@ const MAGIC = Buffer.from("RPA1");
 const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
 
 export interface ArchiveChunk { at: number; len: number; raw: number; codec: 0 | 1; sha256: string }
-export interface ArchiveManifest { name: string; mime: string; size: number; sha256: string; chunk: number; chunks: ArchiveChunk[] }
+export interface ArchiveManifest { name: string; mime: string; size: number; sha256: string; chunk: number; chunks: ArchiveChunk[]; /** 1.9: content-defined chunks (FastCDC): `chunk` is the largest one */ cdc?: { min: number; avg: number; max: number } }
+
+// ---------- 1.9: content-defined chunking (FastCDC) ----------
+// Fixed chunks move with every inserted byte: one byte added at the start of a 500 MB file changes all its chunks. A
+// content-defined cut falls where the bytes say (a rolling "gear" hash meets a mask), so the same content cuts the same
+// way wherever it sits, and an edit changes the chunks around it only - the rest keep their SHA-256.
+const GEAR = (() => { const g = new Uint32Array(256); let x = 0x9e3779b9; for (let i = 0; i < 256; i++) { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; g[i] = x; } return g; })();
+const topBits = (k: number) => (k >= 32 ? 0xffffffff : (((1 << k) - 1) << (32 - k)) >>> 0);
+/** Where the chunk that starts at buf[0] ends, within the first `n` bytes (n is the rest of the file, or max). */
+export function cdcCut(buf: Uint8Array, n: number, p: { min: number; avg: number; max: number }): number {
+  if (n <= p.min) return n;
+  const bits = Math.round(Math.log2(p.avg)), maskS = topBits(bits + 2), maskL = topBits(Math.max(1, bits - 2));
+  const end = Math.min(n, p.max), mid = Math.min(end, p.avg);
+  let h = 0, i = p.min;
+  for (; i < mid; i++) { h = ((h << 1) + GEAR[buf[i]!]!) >>> 0; if ((h & maskS) === 0) return i + 1; }
+  for (; i < end; i++) { h = ((h << 1) + GEAR[buf[i]!]!) >>> 0; if ((h & maskL) === 0) return i + 1; }
+  return end;
+}
+const cdcOf = (avg: number) => ({ min: Math.max(1024, avg >> 2), avg, max: Math.min(MAX_ARCHIVE_CHUNK, avg * 4) });
 
 /** A file's type from its name (enough to tell media from text; the archive itself never depends on it). */
 export function mimeOf(name: string): string {
@@ -41,8 +59,9 @@ export function mimeOf(name: string): string {
 const zstd = (b: Buffer) => zlib.zstdCompressSync(b, { params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } });
 
 /** Packs `src` into the archive `dest`, chunk by chunk (a file of any size: never more than a chunk in memory). */
-export function archiveFile(src: string, dest: string, o: { name?: string; mime?: string; chunk?: number } = {}): ArchiveManifest {
-  const chunk = o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
+export function archiveFile(src: string, dest: string, o: { name?: string; mime?: string; chunk?: number; /** 1.9: content-defined chunks around this average size (instead of fixed ones) */ cdc?: number } = {}): ArchiveManifest {
+  const cdc = o.cdc ? cdcOf(o.cdc) : null;
+  const chunk = cdc ? cdc.max : o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
   if (!Number.isSafeInteger(chunk) || chunk < 1 || chunk > MAX_ARCHIVE_CHUNK) throw new RangeError(`chunk ${chunk}: 1 byte to ${MAX_ARCHIVE_CHUNK}`);
   const size = statSync(src).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
   // 1.5: written beside and renamed at the end, as extraction is: a crash or an error never leaves half an archive
@@ -52,10 +71,13 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
   try {
     let pos = writeSync(fout, MAGIC);
     const buf = Buffer.alloc(chunk);
-    for (let off = 0; off < size; off += chunk) {
+    let step = 0;
+    for (let off = 0; off < size; off += step) {
       const want = Math.min(chunk, size - off);
       let n = 0; while (n < want) { const k = readSync(fin, buf, n, want - n, off + n); if (k <= 0) break; n += k; }
       if (n !== want) throw new FormatError("the file changed while it was archived");
+      if (cdc) n = cdcCut(buf, n, cdc);
+      step = n;
       const raw = buf.subarray(0, n);
       whole.update(raw);
       let data: Buffer = raw, codec: 0 | 1 = 0;
@@ -69,7 +91,7 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
       chunks.push({ at: pos, len: data.length, raw: n, codec, sha256: createHash("sha256").update(raw).digest("hex") });
       pos += 5 + data.length;
     }
-    const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks };
+    const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks, ...(cdc ? { cdc } : {}) };
     const mj = Buffer.from(JSON.stringify(man)), tail = Buffer.alloc(4); tail.writeUInt32LE(mj.length, 0);
     writeSync(fout, mj); writeSync(fout, tail); writeSync(fout, MAGIC);
     ok = true;
@@ -118,7 +140,10 @@ function checkManifest(m: unknown, manifestAt: number): ArchiveManifest {
   if (!isCount(x.size, Number.MAX_SAFE_INTEGER)) bad("size");
   if (!Array.isArray(x.chunks)) bad("chunks");
   const chunk = x.chunk as number, size = x.size as number, list = x.chunks as unknown[];
-  if (list.length !== Math.ceil(size / chunk)) bad("chunk count");
+  const cdcm = x.cdc as { min?: unknown; avg?: unknown; max?: unknown } | undefined;
+  if (cdcm !== undefined && (!cdcm || !isCount(cdcm.max, MAX_ARCHIVE_CHUNK) || cdcm.max !== chunk)) bad("cdc");
+  if (!cdcm && list.length !== Math.ceil(size / chunk)) bad("chunk count");
+  if (cdcm && list.length > size + 1) bad("chunk count");
   let at = MAGIC.length, total = 0;
   for (const [i, c0] of list.entries()) {
     const c = c0 as Record<string, unknown>;
@@ -126,7 +151,7 @@ function checkManifest(m: unknown, manifestAt: number): ArchiveManifest {
     if (c.at !== at) bad(`chunk ${i}: not where the one before ended`);
     if (c.codec !== 0 && c.codec !== 1) bad(`chunk ${i}: codec`);
     if (!isCount(c.raw, chunk) || (c.raw as number) < 1) bad(`chunk ${i}: size`);
-    if (i < list.length - 1 && c.raw !== chunk) bad(`chunk ${i}: short chunk before the last`);
+    if (!cdcm && i < list.length - 1 && c.raw !== chunk) bad(`chunk ${i}: short chunk before the last`);
     if (!isCount(c.len, MAX_ARCHIVE_CHUNK + 1024) || (c.codec === 0 && c.len !== c.raw)) bad(`chunk ${i}: length`);
     if (typeof c.sha256 !== "string" || !HEX64.test(c.sha256)) bad(`chunk ${i}: sha256`);
     at += 5 + (c.len as number); total += c.raw as number;

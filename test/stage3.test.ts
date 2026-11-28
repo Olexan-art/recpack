@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { applyPatch, archiveFile, archiveFileAsync, extractFileAsync, FormatError, makeDictionary, patch, pack, registerDictionary, packTable, packTableAsync, unpack, unpackTable, unpackTableAsync } from "../src/index.js";
+import { applyPatch, archiveFile, archiveFileAsync, extractFile, extractFileAsync, FormatError, makeDictionary, patch, pack, registerDictionary, packTable, packTableAsync, unpack, unpackTable, unpackTableAsync } from "../src/index.js";
 
 const cols = { p: Array.from({ length: 50_000 }, (_, k) => k >> 3), c: Array.from({ length: 50_000 }, (_, k) => k % 97), u: Array.from({ length: 50_000 }, (_, k) => "/page/" + (k % 3000)) };
 
@@ -83,4 +83,18 @@ test("1.7.1: an unknown dictionary is named (not wrapped twice); codec 7 works a
   const p = patch(prev, cur, { deep: true });
   assert.equal(JSON.stringify(applyPatch(prev, p)), JSON.stringify(cur));
   assert.throws(() => applyPatch({ l: [1, 2] }, { a: { l: { p: -1, s: 0, m: [] } } }));
+});
+
+test("1.9: content-defined chunks - one byte added at the start changes the chunks around it, not all of them", (t) => {
+  const d = mkdtempSync(join(tmpdir(), "rp-cdc-")); t.after(() => rmSync(d, { recursive: true, force: true }));
+  const base = randomBytes(16 * 1024 * 1024);
+  writeFileSync(join(d, "a.bin"), base); writeFileSync(join(d, "b.bin"), Buffer.concat([Buffer.from([42]), base]));
+  const hashes = (f: string, o: object) => archiveFile(join(d, f), join(d, f + JSON.stringify(o).replace(/\W/g, "") + ".rpa"), o).chunks.map((c) => c.sha256);
+  const share = (x: string[], y: string[]) => { const s = new Set(x); return y.filter((h) => s.has(h)).length / y.length; };
+  const fixed = share(hashes("a.bin", { chunk: 256 * 1024 }), hashes("b.bin", { chunk: 256 * 1024 }));
+  const cdc = share(hashes("a.bin", { cdc: 256 * 1024 }), hashes("b.bin", { cdc: 256 * 1024 }));
+  console.log(`chunks shared after one byte at the start: fixed ${Math.round(fixed * 100)}%, content-defined ${Math.round(cdc * 100)}%`);
+  assert.ok(fixed < 0.05 && cdc > 0.9);
+  extractFile(join(d, "b.bincdc262144.rpa"), join(d, "back.bin"));
+  assert.ok(readFileSync(join(d, "back.bin")).equals(readFileSync(join(d, "b.bin"))));
 });

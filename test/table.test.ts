@@ -81,3 +81,10 @@ test("1.8: booleans, and nulls among numbers, strings, decimals, doubles and boo
   const back = unpackTable(packTable(t)).cols as Record<string, unknown[]>;
   for (const [k, v] of Object.entries(t)) assert.ok(v.every((x, i) => Object.is(x, back[k]![i])), k + ": " + JSON.stringify(back[k]));
 });
+
+test("1.9: typed - number columns without nulls come back as Float64Array with the same values", () => {
+  const t = { i: [1, 2, 3, -4], d: [0.5, 1.25, 2, 3], f: [Math.PI, 1e300, -0, 2], n: [1, null, 3, 4], s: ["a", "b", "c", "d"] };
+  const back = unpackTable(packTable(t), { typed: true }).cols as Record<string, ArrayLike<unknown>>;
+  for (const k of ["i", "d", "f"]) { assert.ok(back[k] instanceof Float64Array, k); assert.ok(Array.from(back[k]!).every((x, j) => Object.is(x, (t as any)[k][j])), k); }
+  assert.ok(Array.isArray(back.n) && Array.isArray(back.s), "nulls and strings stay arrays");
+});
