@@ -16,7 +16,7 @@ for (const codec of [1, 2]) {
   });
   test(`codec ${codec}: nesting deeper than 64 is a FormatError`, () => {
     let deep: unknown = 1; for (let i = 0; i < 65; i++) deep = { k: deep };
-    // 1.10.5: pack refuses such a record, so the block is made by hand (a hostile writer's)
+    // 1.11: pack refuses such a record, so the block is made by hand (a hostile writer's)
     const zlib = require("node:zlib") as typeof import("node:zlib");
     const text = Buffer.from(JSON.stringify(deep));
     const bytes = codec === 1 ? zlib.zstdCompressSync(text) : zlib.brotliCompressSync(text);

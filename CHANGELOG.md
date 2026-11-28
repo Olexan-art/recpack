@@ -3,8 +3,19 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
-## 1.10.5 - unreleased
+## 1.11.0 - 2026-11-29
 
+- **Parallel extractions to one path.** `extractFile` and `extractFileAsync` (and `archiveFile`) write a part of their own,
+  `dest.<pid>.<random>.part`, opened as a new file (`O_EXCL`), so two calls never write one part. Without `overwrite`
+  the part becomes `dest` by a hard link, which fails if `dest` exists (where links are not possible, a copy with
+  `COPYFILE_EXCL`): two extractions to one path, one wins and the other is told `dest` exists. With `overwrite`, a
+  rename as before.
+- **The depth limit holds on what is serialized**: `toJSON` could return 65 levels from an object of one. The column
+  codecs check the JSON copy they make; the JSON-lines codecs scan the bytes they write. (An object deep inside whose
+  `toJSON` is flat now packs.)
+- `archiveInfoAsync` checks the magic at both ends and the manifest's length before it reads the manifest.
+- `maxCells` is counted from the table's header before any column is inflated (`unpackTableAsync` started zlib first).
+- The JSON scanner refuses a closing bracket with nothing open at once.
 - **Every codec keeps the same limits.** A column kept as JSON text (type 0: lone surrogates, deep values) is measured
   on its bytes before it is parsed, as JSON lines are since 1.10.4: its values count against what is left of the block's
   `maxValues`, its nesting against what is left of the 64 levels at that column. Before, such a column was parsed

@@ -109,7 +109,7 @@ export async function packTableAsync(cols: Table, opts: TableOptions = {}): Prom
   return assemble(header, await Promise.all(raws.map((b) => zstdAsync(b, { params: { [zlib.constants.ZSTD_c_compressionLevel]: level } }) as Promise<Buffer>)));
 }
 
-/** 1.10.5: what a column comes back as - a Float64Array with `typed` (numbers without nulls), else a list that may hold nulls. */
+/** 1.11: what a column comes back as - a Float64Array with `typed` (numbers without nulls), else a list that may hold nulls. */
 export type UnpackedTable = { rows: number; cols: Record<string, Float64Array | Array<number | null> | Array<string | null> | Array<boolean | null>>; extra: unknown };
 
 /**
@@ -117,7 +117,7 @@ export type UnpackedTable = { rows: number; cols: Record<string, Float64Array | 
  * rather than taking the memory. Unknown kinds, short columns and trailing bytes are a FormatError.
  */
 /** 1.5: what one table may make: rows a column (100 million), bytes a column once inflated (512 MiB), columns (10 000). */
-export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (no boxing: a third of the memory on large tables) */ typed?: boolean; /** 1.10.5: cells all decoded columns together may make (200 million): a bool column or a column of nulls takes a bit a row, so maxTotalBytes alone let 2 GiB make 16 billion of them */ maxCells?: number }
+export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (no boxing: a third of the memory on large tables) */ typed?: boolean; /** 1.11: cells all decoded columns together may make (200 million): a bool column or a column of nulls takes a bit a row, so maxTotalBytes alone let 2 GiB make 16 billion of them */ maxCells?: number }
 type Limits = { maxRows: number; maxBytes: number; total: number; cells: number; only: Set<string> | null; typed?: boolean };
 /** The header, each column's packed bytes and the limits: nothing inflated yet. */
 function readTable(buf: Buffer, opts: number | UnpackTableOptions): { meta: Meta; packed: Buffer[]; L: Limits } {
@@ -129,6 +129,10 @@ function readTable(buf: Buffer, opts: number | UnpackTableOptions): { meta: Meta
   let meta: Meta;
   try { meta = JSON.parse(r.bytes().toString("utf8")) as Meta; } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("bad table header"); }
   if (!meta || !Number.isSafeInteger(meta.rows) || meta.rows < 0 || meta.rows > L.maxRows || !Array.isArray(meta.cols) || meta.cols.length > maxColumns) throw new FormatError("bad table header");
+  // 1.11: the cells the decoded columns will make, counted from the header before anything is inflated
+  let cells = 0;
+  for (const c of meta.cols) if (c && typeof c.name === "string" && wanted(L, c)) { const n = c.n === undefined ? meta.rows : c.n; if (Number.isSafeInteger(n) && n > 0) cells += n; }
+  if (cells > L.cells) throw new FormatError("the table makes more than maxCells cells");
   const packed: Buffer[] = [];
   for (let i = 0; i < meta.cols.length; i++) packed.push(r.bytes());
   if (r.left) throw new FormatError("trailing bytes");
@@ -171,8 +175,6 @@ function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => 
     let rows = c.n === undefined ? meta.rows : c.n;
     if (!Number.isSafeInteger(rows) || rows < 0 || rows > maxRows) throw new FormatError(`column ${c.name}: bad length`);
     if (!wanted(L, c)) continue; // 1.6: a column not asked for is skipped, not inflated
-    // 1.10.5: the cells every decoded column makes, together, before this one is inflated
-    L.cells -= rows; if (L.cells < 0) throw new FormatError("the table makes more than maxCells cells");
     const body = inflate(i, c);
     // every value takes at least one byte (a double eight): a header claiming more rows than the bytes can hold is refused
     // before anything is allocated for them
@@ -243,7 +245,7 @@ export function orderBy(cols: Table, keys: string[]): number[] {
 export function reorder<T extends Table>(cols: T, ord: number[]): T {
   const o: Table = {};
   for (const [n, c] of Object.entries(cols)) {
-    // 1.10.5: a typed array stays one (a Float64Array came back as an Array), and a column named "__proto__" stays a
+    // 1.11: a typed array stays one (a Float64Array came back as an Array), and a column named "__proto__" stays a
     // column (an assignment set the prototype instead)
     const a = (ArrayBuffer.isView(c) ? new (c.constructor as new (n: number) => Float64Array)(ord.length) : new Array(ord.length)) as unknown as Array<unknown>;
     for (let k = 0; k < ord.length; k++) a[k] = c[ord[k]!];

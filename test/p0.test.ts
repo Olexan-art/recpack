@@ -33,7 +33,7 @@ test("lone surrogates survive the columns: in values, addresses, dictionaries, l
   same([{ "top\ud800": 1 }], 4);
 });
 
-test("deep nesting up to 64 levels is kept, deeper is refused by pack (1.10.5), and a decoder error is always a FormatError", () => {
+test("deep nesting up to 64 levels is kept, deeper is refused by pack (1.11), and a decoder error is always a FormatError", () => {
   let deep: unknown = 1; for (let i = 0; i < 63; i++) deep = { d: deep };
   same([{ deep }, { deep }]);
   let arr: unknown = 1; for (let i = 0; i < 63; i++) arr = [arr];

@@ -1,8 +1,8 @@
-// 1.10.5 (second part): maxCells for tables, "RPA1" at both ends of an archive and archiveInfoAsync, no extraction through
+// 1.11 (second part): maxCells for tables, "RPA1" at both ends of an archive and archiveInfoAsync, no extraction through
 // a symbolic link, varints past 2^53 refused, the frozen-table hash cache.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -36,15 +36,15 @@ test("archiveInfo checks RPA1 at the start too; archiveInfoAsync reads the same 
   await assert.rejects(archiveInfoAsync(join(d, "lie.rpa")), (e) => e instanceof FormatError && /manifest length/.test(e.message));
 });
 
-test("extraction never writes or renames through a symbolic link at dest or dest.part", async (t) => {
+test("extraction never writes or renames through a symbolic link at dest; a link at the old dest.part is not used", async (t) => {
   const d = tmp(t), src = join(d, "f.bin"), arc = join(d, "f.rpa"), victim = join(d, "victim.txt");
   writeFileSync(src, randomBytes(100_000)); archiveFile(src, arc); writeFileSync(victim, "keep me");
   try { symlinkSync(victim, join(d, "out.bin.part")); } catch { t.skip("no right to make symbolic links here"); return; }
-  for (const x of [() => extractFile(arc, join(d, "out.bin")), () => extractFileAsync(arc, join(d, "out.bin"))]) {
-    await assert.rejects(async () => x(), /symbolic link/);
-    assert.equal(readFileSync(victim, "utf8"), "keep me");
-    assert.ok(!existsSync(join(d, "out.bin")));
-  }
+  // 1.11: the part has a name of its own (random), so a link put at dest.part is never written through
+  extractFile(arc, join(d, "out.bin"));
+  await extractFileAsync(arc, join(d, "out.bin"), { overwrite: true });
+  assert.equal(readFileSync(victim, "utf8"), "keep me");
+  assert.deepEqual(readFileSync(join(d, "out.bin")), readFileSync(src));
   symlinkSync(victim, join(d, "out2.bin"));
   for (const x of [() => extractFile(arc, join(d, "out2.bin"), { overwrite: true }), () => extractFileAsync(arc, join(d, "out2.bin"), { overwrite: true })]) {
     await assert.rejects(async () => x(), /symbolic link/);

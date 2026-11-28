@@ -1,4 +1,4 @@
-// 1.10.5: the same depth and value guarantees for every codec (1-7): a column kept as JSON text is measured before it
+// 1.11: the same depth and value guarantees for every codec (1-7): a column kept as JSON text is measured before it
 // is parsed, and a record nested deeper than 64 is refused when it is packed; reorder keeps "__proto__" and typed
 // arrays; makeDictionary's batch; maxValues 0.
 import { test } from "node:test";

@@ -8,11 +8,11 @@
 // video and images are compressed already and are stored as they are, so a film costs no time spent compressing it.
 // Every chunk and the whole file carry SHA-256, so a damaged archive says which chunk is damaged instead of handing
 // out a broken file. The manifest is at the end so an archive is written in one pass, chunk after chunk.
-import { closeSync, constants as FS, existsSync, lstatSync, openSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
-import { lstat, open, rename, rm, stat } from "node:fs/promises";
+import { closeSync, constants as FS, copyFileSync, existsSync, linkSync, lstatSync, openSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { copyFile, link, lstat, open, rename, rm, stat, unlink } from "node:fs/promises";
 import { basename } from "node:path";
 import { promisify } from "node:util";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as zlib from "node:zlib";
 import { FormatError } from "./bytes.js";
 
@@ -75,8 +75,8 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
   if (!Number.isSafeInteger(chunk) || chunk < 1 || chunk > MAX_ARCHIVE_CHUNK) throw new RangeError(`chunk ${chunk}: 1 byte to ${MAX_ARCHIVE_CHUNK}`);
   const size = statSync(src).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
   // 1.5: written beside and renamed at the end, as extraction is: a crash or an error never leaves half an archive
-  const part = dest + ".part";
-  const fin = openSync(src, "r"), fout = openSync(part, "w");
+  const part = partOf(dest); // 1.11: a part of its own (two calls to one dest never write one part)
+  const fin = openSync(src, "r"), fout = openSync(part, WRITE_NEW, 0o666);
   let ok = false, storedRun = 0;
   try {
     let pos = writeSync(fout, MAGIC);
@@ -113,7 +113,7 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
   }
 }
 
-/** An archive's manifest, read from its end (and, 1.10.5, its first four bytes: "RPA1" at both ends). */
+/** An archive's manifest, read from its end (and, 1.11, its first four bytes: "RPA1" at both ends). */
 export function archiveInfo(file: string): ArchiveManifest {
   const size = statSync(file).size, fd = openSync(file, "r");
   try {
@@ -124,15 +124,18 @@ export function archiveInfo(file: string): ArchiveManifest {
   } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("bad manifest: " + (e as Error).message); }
   finally { closeSync(fd); }
 }
-/** 1.10.5: archiveInfo on fs/promises. */
+/** 1.11: archiveInfo on fs/promises. */
 export async function archiveInfoAsync(file: string): Promise<ArchiveManifest> {
   const size = (await stat(file)).size, fh = await open(file, "r");
   try {
     if (size < 16) throw new FormatError("not a recpack archive");
     const at = async (len: number, pos: number) => { const b = Buffer.alloc(len); let got = 0; while (got < len) { const { bytesRead } = await fh.read(b, got, len - got, pos + got); if (!bytesRead) throw new FormatError("archive is shorter than its manifest says"); got += bytesRead; } return b; };
     const start = await at(4, 0), end = await at(8, size - 8);
+    // 1.11: the magic at both ends and the manifest's length are checked before the manifest (up to 64 MB) is read
     const ml = end.readUInt32LE(0);
-    const mj = ml > size - 12 || ml > MAX_MANIFEST ? Buffer.alloc(0) : await at(ml, size - 8 - ml);
+    if (!start.equals(MAGIC) || !end.subarray(4).equals(MAGIC)) throw new FormatError("not a recpack archive");
+    if (ml > size - 12 || ml > MAX_MANIFEST) throw new FormatError("bad manifest length");
+    const mj = await at(ml, size - 8 - ml);
     return readManifest(start, end, size, () => mj);
   } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("bad manifest: " + (e as Error).message); }
   finally { await fh.close(); }
@@ -145,8 +148,9 @@ function readManifest(start: Buffer, end: Buffer, size: number, read: (ml: numbe
 }
 
 /**
- * 1.10.5: extraction never writes or renames through a symbolic link at `dest` or `dest`.part (one put there could send
- * the file anywhere the process may write). Checked before the part is opened and again before the rename.
+ * 1.11: extraction never writes or renames through a symbolic link at `dest` (one put there could send the file
+ * anywhere the process may write). Checked before the part is opened and again at the end; the part (1.11: a new file
+ * with a random name, opened with O_EXCL) cannot be one.
  */
 function refuseLinks(...paths: string[]) {
   for (const p of paths) { let link = false; try { link = lstatSync(p).isSymbolicLink(); } catch { /* not there */ } if (link) throw new Error(`${p} is a symbolic link: not written through`); }
@@ -154,8 +158,43 @@ function refuseLinks(...paths: string[]) {
 async function refuseLinksAsync(...paths: string[]) {
   for (const p of paths) { let link = false; try { link = (await lstat(p)).isSymbolicLink(); } catch { /* not there */ } if (link) throw new Error(`${p} is a symbolic link: not written through`); }
 }
-/** Open for writing, never following a link where the system can refuse it (O_NOFOLLOW; not on Windows). */
-const WRITE_NOFOLLOW = FS.O_WRONLY | FS.O_CREAT | FS.O_TRUNC | (FS.O_NOFOLLOW ?? 0);
+/** Open a new file for writing: never one that is there already, never through a link (O_EXCL; O_NOFOLLOW where it exists). */
+const WRITE_NEW = FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | (FS.O_NOFOLLOW ?? 0);
+/** 1.11: a part of this call's own beside dest: two extractions to one path never write the same part. */
+const partOf = (dest: string) => `${dest}.${process.pid}.${randomBytes(6).toString("hex")}.part`;
+/** The links a hard link cannot be made on (FAT, some network shares): a copy that refuses an existing file instead. */
+const NO_LINK = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS", "EINVAL"]);
+/**
+ * 1.11: the checked part becomes dest. With overwrite, by a rename (atomic). Without it, never over a file that came in
+ * the meantime: a hard link fails when dest exists (then the part goes); where links are not possible, a copy with
+ * COPYFILE_EXCL. Two extractions to one path: one wins, the other is told dest exists.
+ */
+function commit(part: string, dest: string, overwrite: boolean | undefined) {
+  try {
+    refuseLinks(dest);
+    if (overwrite) { renameSync(part, dest); return; }
+    try { linkSync(part, dest); } catch (e) {
+      const code = (e as { code?: string }).code ?? "";
+      if (code === "EEXIST") throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
+      if (!NO_LINK.has(code)) throw e;
+      try { copyFileSync(part, dest, FS.COPYFILE_EXCL); } catch (x) { if ((x as { code?: string }).code === "EEXIST") throw new FormatError(`${dest} exists (pass overwrite to replace it)`); throw x; }
+    }
+    unlinkSync(part);
+  } finally { rmSync(part, { force: true }); }
+}
+async function commitAsync(part: string, dest: string, overwrite: boolean | undefined) {
+  try {
+    await refuseLinksAsync(dest);
+    if (overwrite) { await rename(part, dest); return; }
+    try { await link(part, dest); } catch (e) {
+      const code = (e as { code?: string }).code ?? "";
+      if (code === "EEXIST") throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
+      if (!NO_LINK.has(code)) throw e;
+      try { await copyFile(part, dest, FS.COPYFILE_EXCL); } catch (x) { if ((x as { code?: string }).code === "EEXIST") throw new FormatError(`${dest} exists (pass overwrite to replace it)`); throw x; }
+    }
+    await unlink(part);
+  } finally { await rm(part, { force: true }); }
+}
 
 /** Reads exactly buf.length bytes at `pos`, or says the file is short. */
 function readAll(fd: number, buf: Buffer, pos: number) {
@@ -202,16 +241,17 @@ function checkManifest(m: unknown, manifestAt: number): ArchiveManifest {
 }
 
 /**
- * Unpacks the archive into `dest`, checking every chunk and the whole file. It writes `dest`.part and renames it only when
- * everything matched, so a damaged chunk (named in the error) leaves nothing behind. An existing `dest` is kept unless
- * `overwrite` is set.
+ * Unpacks the archive into `dest`, checking every chunk and the whole file. It writes a part beside `dest` (1.11: its own,
+ * `dest.<pid>.<random>.part`) and makes it `dest` only when everything matched, so a damaged chunk (named in the error)
+ * leaves nothing behind. An existing `dest` is kept unless `overwrite` is set - also one that appears while the file is
+ * being extracted (1.11: two extractions to one path, one wins and the other is told it exists).
  */
 export function extractFile(file: string, dest: string, o: { overwrite?: boolean; /** 1.10: refuse an archive whose file is larger than this many bytes, before anything is written (a hostile archive can name a file far larger than itself: zstd turns a few bytes into a 64 MB chunk). Default 20 GiB; Infinity for no limit */ maxBytes?: number } = {}): ArchiveManifest {
   if (!o.overwrite && existsSync(dest)) throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
-  const part = dest + ".part";
+  const part = partOf(dest);
   const m = withinLimit(archiveInfo(file), o.maxBytes);
-  refuseLinks(dest, part);
-  const fd = openSync(file, "r"), out = openSync(part, WRITE_NOFOLLOW, 0o666), whole = createHash("sha256");
+  refuseLinks(dest);
+  const fd = openSync(file, "r"), out = openSync(part, WRITE_NEW, 0o666), whole = createHash("sha256");
   let ok = false;
   try {
     for (const [i, c] of m.chunks.entries()) {
@@ -230,8 +270,7 @@ export function extractFile(file: string, dest: string, o: { overwrite?: boolean
     closeSync(fd); closeSync(out);
     if (!ok) rmSync(part, { force: true });
   }
-  try { refuseLinks(dest, part); } catch (e) { rmSync(part, { force: true }); throw e; }
-  renameSync(part, dest);
+  commit(part, dest, o.overwrite);
   return m;
 }
 
@@ -247,7 +286,7 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
   const cdc = o.cdc ? cdcOf(o.cdc) : null;
   const chunk = cdc ? cdc.max : o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
   if (!Number.isSafeInteger(chunk) || chunk < 1 || chunk > MAX_ARCHIVE_CHUNK) throw new RangeError(`chunk ${chunk}: 1 byte to ${MAX_ARCHIVE_CHUNK}`);
-  const fin = await open(src, "r"), part = dest + ".part", fout = await open(part, "w");
+  const fin = await open(src, "r"), part = partOf(dest), fout = await open(part, WRITE_NEW, 0o666);
   let ok = false, storedRun = 0;
   try {
     const size = (await fin.stat()).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
@@ -300,9 +339,9 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
 export async function extractFileAsync(file: string, dest: string, o: { overwrite?: boolean; /** 1.10: refuse an archive whose file is larger than this many bytes, before anything is written (a hostile archive can name a file far larger than itself: zstd turns a few bytes into a 64 MB chunk). Default 20 GiB; Infinity for no limit */ maxBytes?: number } = {}): Promise<ArchiveManifest> {
   if (!o.overwrite && existsSync(dest)) throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
   const m = withinLimit(await archiveInfoAsync(file), o.maxBytes);
-  const part = dest + ".part";
-  await refuseLinksAsync(dest, part);
-  const fin = await open(file, "r"), fout = await open(part, WRITE_NOFOLLOW, 0o666), whole = createHash("sha256");
+  const part = partOf(dest);
+  await refuseLinksAsync(dest);
+  const fin = await open(file, "r"), fout = await open(part, WRITE_NEW, 0o666), whole = createHash("sha256");
   let ok = false;
   const readAt = async (len: number, at: number) => { const b = Buffer.alloc(len); let got = 0; while (got < len) { const { bytesRead } = await fin.read(b, got, len - got, at + got); if (!bytesRead) throw new FormatError("archive is shorter than its manifest says"); got += bytesRead; } return b; };
   try {
@@ -321,7 +360,6 @@ export async function extractFileAsync(file: string, dest: string, o: { overwrit
     await fin.close().catch(() => {}); await fout.close().catch(() => {});
     if (!ok) await rm(part, { force: true });
   }
-  try { await refuseLinksAsync(dest, part); } catch (e) { await rm(part, { force: true }); throw e; }
-  await rename(part, dest);
+  await commitAsync(part, dest, o.overwrite);
   return m;
 }

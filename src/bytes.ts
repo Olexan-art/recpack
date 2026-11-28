@@ -37,7 +37,7 @@ export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\u
 export const ZIGZAG_MAX = 2 ** 52;
 
 /**
- * 1.10.5: JSON text measured on its bytes before it is parsed: the values it would make (each array, object, comma-
+ * 1.11: JSON text measured on its bytes before it is parsed: the values it would make (each array, object, comma-
  * separated item and line) against `maxValues`, and its nesting against `maxDepth`. Returns the count. Used by the
  * JSON-lines codecs and by column values kept as JSON text, so every codec keeps the same limits.
  */
@@ -49,7 +49,7 @@ export function scanJson(raw: Uint8Array, maxValues: number, maxDepth: number): 
     if (inStr) { if (c === 0x5c) i++; else if (c === 0x22) inStr = false; continue; }
     if (c === 0x22) inStr = true;
     else if (c === 0x5b || c === 0x7b) { if (++depth > maxDepth) throw new FormatError(`nested deeper than the limit (${maxDepth} here)`); values++; }
-    else if (c === 0x5d || c === 0x7d) depth--;
+    else if (c === 0x5d || c === 0x7d) { if (--depth < 0) throw new FormatError("bad JSON"); }
     else if (c === 0x2c || c === 0x0a) values++;
     else continue;
     if (values > maxValues) throw new FormatError(`more than maxValues (${maxValues}) values`);
@@ -62,7 +62,7 @@ export class Reader {
   constructor(private b: Buffer, budget = 20_000_000) { this.budget = budget; }
   private has(k: number) { if (this.p + k > this.b.length) throw new FormatError("truncated"); }
   u8(): number { this.has(1); return this.b[this.p++]!; }
-  /** An unsigned count, length or offset: exact, so 2^53 - 1 at most (1.10.5: "varint too large" past it). */
+  /** An unsigned count, length or offset: exact, so 2^53 - 1 at most (1.11: "varint too large" past it). */
   vu(): number {
     const v = this.vuWide();
     if (v > Number.MAX_SAFE_INTEGER) throw new FormatError("varint too large");
@@ -95,7 +95,7 @@ export class Reader {
    */
   private budget: number;
   count(): number { const n = this.vu(); this.spend(n); return n; }
-  /** 1.10.5: what is left of the block's budget of values. */
+  /** 1.11: what is left of the block's budget of values. */
   get remaining(): number { return Math.max(0, this.budget); }
   spend(n: number) { this.budget -= n; if (n > 10_000_000 || this.budget < 0) throw new FormatError("count too large"); }
   get left() { return this.b.length - this.p; }

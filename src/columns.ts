@@ -10,14 +10,14 @@
 import { createHash } from "node:crypto";
 import { FormatError, LONE_SURROGATE, Reader, Writer, ZIGZAG_MAX, scanJson } from "./bytes.js";
 
-/** Nesting limit: pack refuses records deeper than this (1.10.5), and a decoder refuses anything deeper, in a JSON column too. */
+/** Nesting limit: pack refuses records deeper than this (1.11), and a decoder refuses anything deeper, in a JSON column too. */
 export const MAX_DEPTH = 64;
 /**
- * 1.10.5: records nested deeper than MAX_DEPTH (containers, the record itself included) are refused when they are packed,
+ * 1.11: records nested deeper than MAX_DEPTH (containers, the record itself included) are refused when they are packed,
  * by every codec: what packs, unpacks. (Before, the column codecs kept such values as JSON text and the JSON-lines ones
  * packed them, and decoders that hold to 64 levels refused them.)
  */
-export function checkDepth(records: unknown[]) {
+export function checkDepth(records: readonly unknown[]) {
   const stack: Array<[unknown, number]> = [];
   for (const r of records) {
     stack.push([r, 1]);
@@ -79,7 +79,7 @@ export function profileHash(p: Profile): Buffer {
 }
 /**
  * 1.4: the first `len` strings of a shared table as 8 bytes. 1.5: not cached - a cache keyed by the array and its length
- * answered with the old hash after a string inside the array changed. 1.10.5: cached for a frozen table only
+ * answered with the old hash after a string inside the array changed. 1.11: cached for a frozen table only
  * (`Object.freeze(table)`), which cannot change: a large table shared by many batches is hashed once per length.
  */
 export function tableHash(table: readonly string[], len = table.length): Buffer {
@@ -270,7 +270,7 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
       return out;
     }
     case T.JSON: {
-      // 1.10.5: measured before it is parsed - its values against what is left of the block's budget, its nesting against
+      // 1.11: measured before it is parsed - its values against what is left of the block's budget, its nesting against
       // what is left of the 64 levels at this column (one more for the list the column's values are kept in)
       const b = r.bytes();
       r.spend(scanJson(b, r.remaining, MAX_DEPTH - ctx.depth));
@@ -327,9 +327,10 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
  * refers into it and carries only the strings it adds. Empty: the batch stands alone.
  */
 export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[]; version?: 1 | 2; /** 1.6: the records are already plain JSON (parsed from JSON, no undefined, NaN, Date or class): the copy that makes them so is skipped */ normalized?: boolean } = {}): Buffer {
-  checkDepth(records);
   // the JSON form is what comes back: undefined, NaN, Dates (unless the caller says the records are JSON already)
   const recs = (opts.normalized ? records : JSON.parse(JSON.stringify(records))) as Json[];
+  // 1.11: the depth of what is packed - after toJSON, which could return 65 levels from an object of one
+  checkDepth(recs);
   if (!recs.every(isPlain)) throw new TypeError("records must be objects");
   if ((recs as Obj[]).some((o) => Object.keys(o).some((k) => LONE_SURROGATE.test(k)))) throw new LoneKeyError("a record key holds a lone surrogate");
   const table = opts.table ?? [], profile = opts.profile ?? GENERIC;
