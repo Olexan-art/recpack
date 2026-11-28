@@ -23,6 +23,8 @@ export interface Patch { s?: Obj; d?: string[]; o?: string[]; n?: Record<string,
 
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** 1.7.1: an own property, "__proto__" included, in any record of the patch (n and a too) */
+const setOwn = <T>(o: Record<string, T>, k: string, v: T) => { Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); };
 const put = (o: Obj, k: string, v: Json) => { if (k === "__proto__") Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); else o[k] = v; };
 
 /** What changed from `prev` to `cur` (both plain objects, compared in their JSON form). */
@@ -38,14 +40,14 @@ function diff(p: Obj, c: Obj, deep: number): Patch {
     if (Object.hasOwn(p, k) && sameJson(was, now)) continue;
     if (deep > 0 && Object.hasOwn(p, k) && isObj(was) && isObj(now)) {
       const inner = diff(was, now, deep - 1);
-      if (JSON.stringify(inner).length < JSON.stringify(now).length) { n[k] = inner; continue; }
+      if (JSON.stringify(inner).length < JSON.stringify(now).length) { setOwn(n, k, inner); continue; }
     }
     if (deep > 0 && Object.hasOwn(p, k) && Array.isArray(was) && Array.isArray(now)) {
       let pre = 0; const m = Math.min(was.length, now.length);
       while (pre < m && sameJson(was[pre], now[pre])) pre++;
       let suf = 0; while (suf < m - pre && sameJson(was[was.length - 1 - suf], now[now.length - 1 - suf])) suf++;
       const mid = now.slice(pre, now.length - suf);
-      if (pre + suf > 0 && JSON.stringify(mid).length + 16 < JSON.stringify(now).length) { a[k] = { p: pre, s: suf, m: mid }; continue; }
+      if (pre + suf > 0 && JSON.stringify(mid).length + 16 < JSON.stringify(now).length) { setOwn(a, k, { p: pre, s: suf, m: mid }); continue; }
     }
     put(s, k, now);
   }
@@ -74,7 +76,7 @@ export function applyPatch(prev: object, pt: Patch): Obj {
     else if (Object.hasOwn(n, k)) { const was = p[k]; if (!isObj(was)) throw new Error("patch does not fit its record: " + k); put(out, k, applyPatch(was, n[k]!)); }
     else if (Object.hasOwn(a, k)) {
       const was = p[k], x = a[k]!;
-      if (!Array.isArray(was) || x.p + x.s > was.length) throw new Error("patch does not fit its record: " + k);
+      if (!Array.isArray(was) || !Number.isSafeInteger(x.p) || !Number.isSafeInteger(x.s) || x.p < 0 || x.s < 0 || !Array.isArray(x.m) || x.p + x.s > was.length) throw new Error("patch does not fit its record: " + k);
       put(out, k, [...was.slice(0, x.p), ...x.m, ...was.slice(was.length - x.s)]);
     }
     else if (Object.hasOwn(p, k) && !gone.has(k)) put(out, k, p[k]!);

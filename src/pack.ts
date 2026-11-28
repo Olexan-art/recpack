@@ -39,8 +39,8 @@ export interface Codec {
   /** the compressor around the layout */
   compress(raw: Buffer, o?: PackOptions): Buffer;
   decompress(bytes: Buffer, maxBytes: number, o?: UnpackOptions): Buffer;
-  compressAsync?(raw: Buffer): Promise<Buffer>;
-  decompressAsync?(bytes: Buffer, maxBytes: number): Promise<Buffer>;
+  compressAsync?(raw: Buffer, o?: PackOptions): Promise<Buffer>;
+  decompressAsync?(bytes: Buffer, maxBytes: number, o?: UnpackOptions): Promise<Buffer>;
 }
 const zstdP = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 9 } };
 const brotliP = (n: number) => ({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: n } });
@@ -85,6 +85,17 @@ const ZD = {
     const d = o?.dictionaries?.find((x) => dictionaryId(x) === id) ?? DICTS.get(id);
     if (!d) throw new FormatError("codec 7: unknown dictionary " + id);
     return zlib.zstdDecompressSync(bytes.subarray(8), { maxOutputLength: max, dictionary: d } as zlib.ZstdOptions);
+  },
+  // 1.7.1: codec 7 on the thread pool too
+  compressAsync: async (raw: Buffer, o?: PackOptions) => {
+    if (!o?.dictionary) throw new FormatError("codec 7 needs a dictionary");
+    return Buffer.concat([Buffer.from(dictionaryId(o.dictionary), "hex"), (await zstdAsync!(raw, { ...zstdP, dictionary: o.dictionary } as zlib.ZstdOptions)) as Buffer]);
+  },
+  decompressAsync: async (bytes: Buffer, max: number, o?: UnpackOptions) => {
+    if (bytes.length < 8) throw new FormatError("codec 7: short block");
+    const id = bytes.subarray(0, 8).toString("hex"), d = o?.dictionaries?.find((x) => dictionaryId(x) === id) ?? DICTS.get(id);
+    if (!d) throw new FormatError("codec 7: unknown dictionary " + id);
+    return (await unzstdAsync!(bytes.subarray(8), { maxOutputLength: max, dictionary: d } as zlib.ZstdOptions)) as Buffer;
   },
 };
 const REGISTRY = new Map<number, Codec>();
@@ -133,7 +144,7 @@ export function pack(records: unknown[], o: PackOptions = {}): Packed {
 export function unpack(p: Packed, o: UnpackOptions = {}): unknown[] {
   const c = codecOf(p.codec);
   let raw: Buffer;
-  try { raw = c.decompress(p.bytes, o.maxBytes ?? MAX_BLOCK_BYTES, o); } catch (e) { throw new FormatError("not decompressible: " + (e as Error).message); }
+  try { raw = c.decompress(p.bytes, o.maxBytes ?? MAX_BLOCK_BYTES, o); } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("not decompressible: " + (e as Error).message); }
   return c.decode(raw, o);
 }
 
@@ -142,12 +153,12 @@ export async function packAsync(records: unknown[], o: PackOptions = {}): Promis
   const want = o.codec ?? defaultCodec();
   if (!CAPS.includes("rp" + want)) throw new FormatError("codec " + want + " not available here");
   const { codec, raw } = layout(records, o, want), c = codecOf(codec);
-  return { codec, bytes: c.compressAsync ? await c.compressAsync(raw) : c.compress(raw, o) };
+  return { codec, bytes: c.compressAsync ? await c.compressAsync(raw, o) : c.compress(raw, o) };
 }
 /** 1.4: unpack with the decompression off the main thread. */
 export async function unpackAsync(p: Packed, o: UnpackOptions = {}): Promise<unknown[]> {
   const c = codecOf(p.codec), max = o.maxBytes ?? MAX_BLOCK_BYTES;
   let raw: Buffer;
-  try { raw = c.decompressAsync ? await c.decompressAsync(p.bytes, max) : c.decompress(p.bytes, max, o); } catch (e) { throw new FormatError("not decompressible: " + (e as Error).message); }
+  try { raw = c.decompressAsync ? await c.decompressAsync(p.bytes, max, o) : c.decompress(p.bytes, max, o); } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("not decompressible: " + (e as Error).message); }
   return c.decode(raw, o);
 }

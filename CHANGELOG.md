@@ -3,6 +3,17 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.8.0 - 2026-11-28
+
+- Tables: boolean columns (a bit a row), and nulls in any column (a bit a row says which rows hold a value; the column
+  below holds only those). New column kind `bool` and flag `nulls`: a reader before 1.8 refuses such a column; tables
+  without them are written as before (the golden vectors hold).
+- `archiveFileAsync` is a pipeline: up to four chunks compress at once on the thread pool and are written in order -
+  458 MB/s against 322 MB/s for `archiveFile` on 27 MB of JSON lines.
+- From the second review (1.7.1): `unpackTableAsync` inflates four columns at a time, the total budget checked as each
+  lands; a build without zstd still imports the package; a deep patch keeps a `__proto__` key and `applyPatch` checks an
+  array's bounds; an unknown dictionary is reported as such (not wrapped twice); codec 7 also works in packAsync/unpackAsync.
+
 ## 1.7.0 - 2026-11-28
 
 - Codec 7: columns v2 with zstd and a dictionary. The block names its dictionary by hash (8 bytes), so a reader without it

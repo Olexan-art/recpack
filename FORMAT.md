@@ -95,7 +95,8 @@ A profile changes size only, never what comes back. Profile ids are frozen; 0–
 
 ```
 "RPT1" | bytes(header JSON) | per column: bytes(zstd(column body))
-header: { rows, cols: [{ name, kind, n?, delta?, scale?, dict?, json? }], extra? }
+header: { rows, cols: [{ name, kind, n?, delta?, scale?, dict?, json?, nulls? }], extra? }
+(1.8) with `nulls`, a column's bytes start with bits(rows), 1 where the row holds a value; the kind's bytes follow for those rows only.
 ```
 
 | kind | Body |
@@ -103,6 +104,7 @@ header: { rows, cols: [{ name, kind, n?, delta?, scale?, dict?, json? }], extra?
 | int | (rows or n) × vs; with delta, each the difference from the previous value |
 | dec | as int, of value × 10^scale (scale 1–6) |
 | f64 | 8 bytes little-endian per value |
+| bool | (1.8) bits(rows) |
 | str | vu dictionary size, dictionary as str, then vs index differences (with dict); else str per value; with json, every str is a JSON string literal |
 
 Writers choose the narrowest kind each column's every value allows; a value or difference past 2^52 is never an int.

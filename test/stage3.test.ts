@@ -73,3 +73,14 @@ test("deep delta: one header changed and one link added cost what changed, not t
   console.log(`100 pages, one header and one link changed: ${flat} bytes of patches flat, ${deep} deep`);
   assert.ok(deep < flat / 3);
 });
+
+test("1.7.1: an unknown dictionary is named (not wrapped twice); codec 7 works async; a deep patch keeps __proto__ and refuses bad bounds", async () => {
+  const dict = Buffer.from("a test dictionary ".repeat(200)), recs = [{ url: "https://x.test/", n: 1 }];
+  assert.throws(() => unpack(pack(recs, { codec: 7, dictionary: dict })), (e: unknown) => e instanceof FormatError && /^codec 7: unknown dictionary/.test((e as Error).message));
+  const { packAsync, unpackAsync } = await import("../src/index.js");
+  assert.deepEqual(await unpackAsync(await packAsync(recs, { codec: 7, dictionary: dict }), { dictionaries: [dict] }), recs);
+  const long = "x".repeat(200), prev = JSON.parse(`{"__proto__":{"a":1,"b":2,"c":"${long}"},"z":1}`), cur = JSON.parse(`{"__proto__":{"a":1,"b":3,"c":"${long}"},"z":1}`);
+  const p = patch(prev, cur, { deep: true });
+  assert.equal(JSON.stringify(applyPatch(prev, p)), JSON.stringify(cur));
+  assert.throws(() => applyPatch({ l: [1, 2] }, { a: { l: { p: -1, s: 0, m: [] } } }));
+});

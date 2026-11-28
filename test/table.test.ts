@@ -67,3 +67,17 @@ test("the edges of exactness: ±2^52, ±(2^52+1), the safe-integer limits, big d
   assert.deepEqual(back.s, s);
   assert.deepEqual(back.d, ["\ud800", "\ud800", "\ud800", "x", "\ud800"]);
 });
+
+test("1.8: booleans, and nulls among numbers, strings, decimals, doubles and booleans, come back exactly", () => {
+  const t = {
+    ok: [true, false, true, true, false],
+    n: [1, null, 3, null, 5],
+    s: ["a", null, "b", "a", null],
+    d: [1.5, 2.25, null, 0.5, null],
+    f: [Math.PI, null, -0, null, 1e300],
+    b: [null, true, null, false, true],
+    none: [null, null, null, null, null],
+  };
+  const back = unpackTable(packTable(t)).cols as Record<string, unknown[]>;
+  for (const [k, v] of Object.entries(t)) assert.ok(v.every((x, i) => Object.is(x, back[k]![i])), k + ": " + JSON.stringify(back[k]));
+});

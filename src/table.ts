@@ -16,7 +16,8 @@ import zlib from "node:zlib";
 import { promisify } from "node:util";
 import { FormatError, Reader, Writer } from "./bytes.js";
 
-export type Column = ArrayLike<number> | string[];
+/** 1.8: a column may also hold booleans, and nulls among numbers, strings or booleans. */
+export type Column = ArrayLike<number> | string[] | ReadonlyArray<number | string | boolean | null>;
 export type Table = Record<string, Column>;
 export type TableOptions = {
   /** Columns written as differences from the row before (sorted keys, slowly changing values). */
@@ -28,7 +29,7 @@ export type TableOptions = {
   /** Anything small the caller keeps beside the columns (JSON). */
   extra?: unknown;
 };
-type ColMeta = { name: string; kind: "int" | "dec" | "f64" | "str"; n?: number; delta?: 1; scale?: number; dict?: 1; json?: 1 };
+type ColMeta = { name: string; kind: "int" | "dec" | "f64" | "str" | "bool"; n?: number; delta?: 1; scale?: number; dict?: 1; json?: 1; nulls?: 1 };
 type Meta = { rows: number; cols: ColMeta[]; extra?: unknown };
 
 const MAGIC = Buffer.from("RPT1");
@@ -54,7 +55,14 @@ function layoutTable(cols: Table, opts: TableOptions): { header: Buffer; raws: B
   if (!opts.ragged) for (const n of names) if (cols[n]!.length !== top) throw new RangeError(`column ${n}: ${cols[n]!.length} rows, expected ${top}`);
   const metas: ColMeta[] = [], raws: Buffer[] = [];
   for (const name of names) {
-    const v = cols[name]!, w = new Writer(), rows = v.length, own = rows !== top ? { n: rows } : {};
+    const all = cols[name]! as ArrayLike<unknown>, w = new Writer(), own = all.length !== top ? { n: all.length } : {};
+    // 1.8: nulls - a bit a row says which rows have a value, and the column below holds only those
+    let v = all, nul = {};
+    let hasNull = false; for (let k = 0; k < all.length; k++) if (all[k] === null) { hasNull = true; break; }
+    if (hasNull) { const pres = new Array<boolean>(all.length); const kept: unknown[] = []; for (let k = 0; k < all.length; k++) { pres[k] = all[k] !== null; if (pres[k]) kept.push(all[k]); } w.bits(pres); v = kept; nul = { nulls: 1 as const }; }
+    const rows = v.length;
+    let allBool = rows > 0; for (let k = 0; k < rows && allBool; k++) if (typeof v[k] !== "boolean") allBool = false;
+    if (allBool) { w.bits(Array.from(v as ArrayLike<boolean>)); metas.push({ name, kind: "bool", ...own, ...nul }); raws.push(w.out()); continue; }
     if (rows > 0 && typeof v[0] === "string") {
       const s = v as string[];
       for (const x of s) if (typeof x !== "string") throw new TypeError(`column ${name}: mixed strings and numbers`);
@@ -64,20 +72,20 @@ function layoutTable(cols: Table, opts: TableOptions): { header: Buffer; raws: B
       if (ix.size * 2 < rows) {
         w.vu(ix.size); for (const x of ix.keys()) put(x);
         let last = 0; for (const x of s) { const k = ix.get(x)!; w.vs(k - last); last = k; }
-        metas.push({ name, kind: "str", ...own, ...tag, dict: 1 });
-      } else { for (const x of s) put(x); metas.push({ name, kind: "str", ...own, ...tag }); }
+        metas.push({ name, kind: "str", ...own, ...nul, ...tag, dict: 1 });
+      } else { for (const x of s) put(x); metas.push({ name, kind: "str", ...own, ...nul, ...tag }); }
     } else {
       const n = v as ArrayLike<number>;
       for (let k = 0; k < rows; k++) if (typeof n[k] !== "number") throw new TypeError(`column ${name}: row ${k} is not a number`);
       const scale = scaleOf(n);
-      if (scale == null) { const b = Buffer.alloc(rows * 8); for (let k = 0; k < rows; k++) b.writeDoubleLE(n[k]!, k * 8); w.raw(b); metas.push({ name, kind: "f64", ...own }); }
+      if (scale == null) { const b = Buffer.alloc(rows * 8); for (let k = 0; k < rows; k++) b.writeDoubleLE(n[k]!, k * 8); w.raw(b); metas.push({ name, kind: "f64", ...own, ...nul }); }
       else {
         const f = 10 ** scale;
         let d = delta.has(name), last = 0;
         if (d) for (let k = 0; k < rows; k++) { const x = Math.round(n[k]! * f); if (!(Math.abs(x - last) <= ZZ)) { d = false; break; } last = x; }
         last = 0;
         for (let k = 0; k < rows; k++) { const x = Math.round(n[k]! * f); w.vs(d ? x - last : x); last = x; }
-        metas.push({ name, kind: scale ? "dec" : "int", ...own, ...(scale ? { scale } : {}), ...(d ? { delta: 1 as const } : {}) });
+        metas.push({ name, kind: scale ? "dec" : "int", ...own, ...nul, ...(scale ? { scale } : {}), ...(d ? { delta: 1 as const } : {}) });
       }
     }
     raws.push(w.out());
@@ -137,7 +145,19 @@ export function unpackTable(buf: Buffer, opts: number | UnpackTableOptions = {})
 export async function unpackTableAsync(buf: Buffer, opts: UnpackTableOptions = {}): Promise<UnpackedTable> {
   const { meta, packed, L } = readTable(buf, opts);
   const max = Math.min(L.maxBytes, Math.max(L.total, 1));
-  const bodies = await Promise.all(meta.cols.map((c, i) => (wanted(L, c) ? (unzstdAsync(packed[i]!, { maxOutputLength: max }) as Promise<Buffer>).catch(() => null) : Promise.resolve(null))));
+  // 1.7.1: four columns at a time, the total budget checked as each one lands (all at once could hold columns x maxBytes)
+  const bodies: Array<Buffer | null> = new Array(meta.cols.length).fill(null);
+  let next = 0, budget = L.total;
+  const work = async () => {
+    while (next < meta.cols.length) {
+      const i = next++, c = meta.cols[i]!;
+      if (!wanted(L, c)) continue;
+      const b = await (unzstdAsync(packed[i]!, { maxOutputLength: Math.min(max, Math.max(budget, 1)) }) as Promise<Buffer>).catch(() => null);
+      if (b) { budget -= b.length; if (budget < 0) throw new FormatError("the table inflates past maxTotalBytes"); }
+      bodies[i] = b;
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, work));
   return decodeTable(meta, L, (i, c) => { const b = bodies[i]; if (!b) throw new FormatError(`column ${c.name}: cannot decompress (or larger than maxBytes)`); return b; });
 }
 function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => Buffer): UnpackedTable {
@@ -147,15 +167,19 @@ function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => 
   const set = (k: string, v: number[] | string[]) => Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
   for (const [i, c] of meta.cols.entries()) {
     if (!c || typeof c.name !== "string") throw new FormatError("bad column");
-    const rows = c.n === undefined ? meta.rows : c.n;
+    let rows = c.n === undefined ? meta.rows : c.n;
     if (!Number.isSafeInteger(rows) || rows < 0 || rows > maxRows) throw new FormatError(`column ${c.name}: bad length`);
     if (!wanted(L, c)) continue; // 1.6: a column not asked for is skipped, not inflated
     const body = inflate(i, c);
     // every value takes at least one byte (a double eight): a header claiming more rows than the bytes can hold is refused
     // before anything is allocated for them
-    if (rows > body.length) throw new FormatError(`column ${c.name}: more rows than bytes`);
+    if ((c.kind === "bool" || c.nulls ? Math.ceil(rows / 8) : rows) > body.length) throw new FormatError(`column ${c.name}: more rows than bytes`);
     L.total -= body.length; if (L.total < 0) throw new FormatError("the table inflates past maxTotalBytes");
     const cr = new Reader(body);
+    // 1.8: nulls first (a bit a row), then the values of the rows that have one
+    const outerRows = rows, pres = c.nulls ? cr.bits(outerRows) : null;
+    if (pres) { let k = 0; for (const b of pres) if (b) k++; rows = k; }
+    const expand = <T>(vals: T[]): Array<T | null> => { if (!pres) return vals; const o = new Array<T | null>(outerRows); let j = 0; for (let k = 0; k < outerRows; k++) o[k] = pres[k] ? vals[j++]! : null; return o; };
     const str = c.json ? () => { const t = cr.str(); let v: unknown; try { v = JSON.parse(t); } catch { throw new FormatError(`column ${c.name}: bad string`); } if (typeof v !== "string") throw new FormatError(`column ${c.name}: bad string`); return v; } : () => cr.str();
     if (c.kind === "str") {
       const s: string[] = new Array(rows);
@@ -164,17 +188,19 @@ function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => 
         const d: string[] = new Array(n); for (let k = 0; k < n; k++) d[k] = str();
         let last = 0; for (let k = 0; k < rows; k++) { last += cr.vs(); const x = d[last]; if (x === undefined) throw new FormatError(`column ${c.name}: index out of range`); s[k] = x; }
       } else for (let k = 0; k < rows; k++) s[k] = str();
-      set(c.name, s);
+      set(c.name, expand(s) as number[] | string[]);
     } else if (c.kind === "f64") {
       if (cr.left !== rows * 8) throw new FormatError(`column ${c.name}: wrong length`);
-      const a: number[] = new Array(rows); for (let k = 0; k < rows; k++) a[k] = body.readDoubleLE(k * 8);
-      set(c.name, a); continue;
+      const off = cr.p, a: number[] = new Array(rows); for (let k = 0; k < rows; k++) a[k] = body.readDoubleLE(off + k * 8);
+      set(c.name, expand(a) as number[] | string[]); continue;
+    } else if (c.kind === "bool") {
+      const b = cr.bits(rows); set(c.name, expand(Array.from(b, (x) => x === 1)) as unknown as number[]);
     } else if (c.kind === "int" || c.kind === "dec") {
       const f = c.kind === "dec" ? 10 ** Number(c.scale) : 1;
       if (c.kind === "dec" && !(Number(c.scale) >= 1 && Number(c.scale) <= 6)) throw new FormatError(`column ${c.name}: bad scale`);
       const a: number[] = new Array(rows); let last = 0;
       for (let k = 0; k < rows; k++) { const x = c.delta ? last + cr.vs() : cr.vs(); last = x; a[k] = f === 1 ? x : x / f; }
-      set(c.name, a);
+      set(c.name, expand(a) as number[] | string[]);
     } else throw new FormatError(`column ${c.name}: unknown kind ${String(c.kind)}`);
     if (cr.left) throw new FormatError(`column ${c.name}: trailing bytes`);
   }
@@ -217,4 +243,6 @@ export function reorder<T extends Table>(cols: T, ord: number[]): T {
   return o as T;
 }
 
-const zstdAsync = promisify(zlib.zstdCompress), unzstdAsync = promisify(zlib.zstdDecompress);
+// 1.7.1: a build without zstd still imports this module (the async functions then say so when called)
+const noZstd = () => Promise.reject(new Error("zstd is not in this build of Node"));
+const zstdAsync = typeof zlib.zstdCompress === "function" ? promisify(zlib.zstdCompress) : (noZstd as unknown as ReturnType<typeof promisify>), unzstdAsync = typeof zlib.zstdDecompress === "function" ? promisify(zlib.zstdDecompress) : (noZstd as unknown as ReturnType<typeof promisify>);

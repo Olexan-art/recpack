@@ -169,7 +169,9 @@ export function extractFile(file: string, dest: string, o: { overwrite?: boolean
 }
 
 // ---------- 1.6: the same archives, without stopping the event loop ----------
-const zstdAsync = promisify(zlib.zstdCompress), unzstdAsync = promisify(zlib.zstdDecompress);
+// 1.7.1: a build without zstd still imports this module (the async functions then say so when called)
+const noZstd = () => Promise.reject(new Error("zstd is not in this build of Node"));
+const zstdAsync = typeof zlib.zstdCompress === "function" ? promisify(zlib.zstdCompress) : (noZstd as unknown as ReturnType<typeof promisify>), unzstdAsync = typeof zlib.zstdDecompress === "function" ? promisify(zlib.zstdDecompress) : (noZstd as unknown as ReturnType<typeof promisify>);
 const zstd3 = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } };
 
 /** archiveFile on fs/promises and zlib's thread pool: the same file in it (async zstd frames omit the content size, so the bytes may differ). */
@@ -181,22 +183,33 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
   try {
     const size = (await fin.stat()).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
     await fout.write(MAGIC); let pos = MAGIC.length;
-    const buf = Buffer.alloc(chunk);
-    for (let off = 0; off < size; off += chunk) {
-      const want = Math.min(chunk, size - off);
-      let n = 0; while (n < want) { const { bytesRead } = await fin.read(buf, n, want - n, off + n); if (!bytesRead) break; n += bytesRead; }
-      if (n !== want) throw new FormatError("the file changed while it was archived");
-      const raw = buf.subarray(0, n);
-      whole.update(raw);
-      let data: Buffer = raw, codec: 0 | 1 = 0;
-      const worth = HAS_ZSTD && (storedRun < 3 || n <= 64 * 1024 || ((await zstdAsync(raw.subarray(0, 64 * 1024), zstd3)) as Buffer).length < 64 * 1024 * 0.95);
-      if (worth) { const z = (await zstdAsync(raw, zstd3)) as Buffer; if (z.length < n * 0.95) { data = z; codec = 1; } }
+    // 1.8: a pipeline - up to four chunks compress at once on the thread pool, and are written in order
+    type Job = { raw: Buffer; out: Promise<{ data: Buffer; codec: 0 | 1 }> };
+    const pending: Job[] = [];
+    const writeOne = async (j: Job) => {
+      const { data, codec } = await j.out;
       storedRun = codec ? 0 : storedRun + 1;
       const head = Buffer.alloc(5); head.writeUInt32LE(data.length + 1, 0); head[4] = codec;
       await fout.write(head); await fout.write(data);
-      chunks.push({ at: pos, len: data.length, raw: n, codec, sha256: createHash("sha256").update(raw).digest("hex") });
+      chunks.push({ at: pos, len: data.length, raw: j.raw.length, codec, sha256: createHash("sha256").update(j.raw).digest("hex") });
       pos += 5 + data.length;
+    };
+    for (let off = 0; off < size; off += chunk) {
+      const want = Math.min(chunk, size - off), raw = Buffer.allocUnsafe(want);
+      let n = 0; while (n < want) { const { bytesRead } = await fin.read(raw, n, want - n, off + n); if (!bytesRead) break; n += bytesRead; }
+      if (n !== want) throw new FormatError("the file changed while it was archived");
+      whole.update(raw);
+      const sample = storedRun >= 3 && n > 64 * 1024;
+      const out = (async (): Promise<{ data: Buffer; codec: 0 | 1 }> => {
+        if (!HAS_ZSTD) return { data: raw, codec: 0 };
+        if (sample && ((await zstdAsync(raw.subarray(0, 64 * 1024), zstd3)) as Buffer).length >= 64 * 1024 * 0.95) return { data: raw, codec: 0 };
+        const z = (await zstdAsync(raw, zstd3)) as Buffer;
+        return z.length < n * 0.95 ? { data: z, codec: 1 } : { data: raw, codec: 0 };
+      })();
+      pending.push({ raw, out });
+      if (pending.length >= 4) await writeOne(pending.shift()!);
     }
+    while (pending.length) await writeOne(pending.shift()!);
     const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks };
     const mj = Buffer.from(JSON.stringify(man)), tail = Buffer.alloc(4); tail.writeUInt32LE(mj.length, 0);
     await fout.write(Buffer.concat([mj, tail, MAGIC]));
