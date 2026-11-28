@@ -7,6 +7,8 @@
 [![node](https://img.shields.io/badge/node-%E2%89%A522.15-brightgreen)](package.json)
 [![deps](https://img.shields.io/badge/dependencies-0-brightgreen)](package.json)
 
+English · [Українська](README.uk.md)
+
 Arrays of JSON objects go in, a compact versioned block comes out, and `JSON.stringify` of what comes back is **the same
 string, byte for byte**: key order, numbers past 2^53, lone surrogates and all. Columns of millions of rows, patches
 between two versions of a nested object, and files of any size in checked, content-defined chunks. Nothing but
