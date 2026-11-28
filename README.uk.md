@@ -15,6 +15,10 @@ npm i @hromada/recpack
 колонки з мільйонів рядків, патчі між двома версіями вкладеного об'єкта і файли будь-якого розміру шматками, що
 перевіряються й нарізаються за вмістом. Нічого, крім вбудованого в Node `zlib`.
 
+<img alt="200 сторінок: 1,73 МБ JSON запаковано в 102 КБ, розпаковано байт у байт" src="https://raw.githubusercontent.com/Olexan-art/recpack/main/docs/demo.gif">
+
+<sub>Один блок з усіх 200 сторінок (x16.9); таблиця нижче пакує їх блоками по 50 (x14.6).</sub>
+
 ```ts
 import { pack, unpack, packTable, unpackTable } from "@hromada/recpack";
 const block = pack(records);                                 // { codec: 3, bytes }: колонки + zstd
