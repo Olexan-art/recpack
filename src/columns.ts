@@ -133,7 +133,7 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
     if (v === null) { anyNull = true; continue; }
     if (t !== "string") allStr = false;
     if (t !== "boolean") allBool = false;
-    if (t !== "number") { allNum = false; allInt = false; } else if (!Number.isSafeInteger(v) || Object.is(v, -0) || Math.abs(v) > ZIGZAG_MAX) allInt = false;
+    if (t !== "number") { allNum = false; allInt = false; } else if (!Number.isSafeInteger(v) || Object.is(v, -0) || Math.abs(v as number) > ZIGZAG_MAX) allInt = false;
     if (!Array.isArray(v)) allArr = false;
     if (!isPlain(v)) allObj = false;
   }
