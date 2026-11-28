@@ -1,7 +1,6 @@
 {
   "name": "recpack",
   "version": "1.10.0",
-  "private": true,
   "type": "module",
   "description": "Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives.",
   "license": "Apache-2.0",

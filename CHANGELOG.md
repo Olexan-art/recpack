@@ -3,7 +3,7 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
-## 1.10.0 - unreleased (the first public release)
+## 1.10.0 - 2026-11-28 (the first public release)
 
 - The package is `recpack` (unscoped). No format changes: every block, table and archive reads and writes as in 1.9.0,
   and the golden vectors are unchanged.
