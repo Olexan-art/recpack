@@ -7,7 +7,10 @@
 //
 // Batch:  "R" "P" version | count | table length used | new strings (front-coded) | the records as one object column
 // Column: u8 type, then the type's data (below). Objects keep their key orders as shapes and recurse per key.
-import { FormatError, Reader, Writer } from "./bytes.js";
+import { FormatError, LONE_SURROGATE, Reader, Writer, ZIGZAG_MAX } from "./bytes.js";
+
+/** Objects and arrays nested deeper than this are kept as one JSON column (and a decoder refuses anything deeper). */
+export const MAX_DEPTH = 64;
 
 const T = { JSON: 0, BOOL: 1, INT: 2, NUM: 3, STR: 4, SDICT: 5, URL: 6, ARR: 7, URLLIST: 8, OBJ: 9, NULLABLE: 10, DERIVE: 11, ISO: 12, RELDATE: 13, HEX: 14, B64: 15 } as const;
 const VERSION = 1;
@@ -47,7 +50,13 @@ export const PAGE: Profile = {
 
 export const PROFILES: Record<number, Profile> = { 0: GENERIC, 1: PAGE };
 
-interface Ctx { table: string[]; tableMap: Map<string, number>; local: Map<string, number>; localList: string[]; profile: Profile }
+/** encodeColumns cannot keep this record set as columns (pack() falls back to JSON lines, which can). */
+export class LoneKeyError extends TypeError {}
+
+/** ISO times are kept as differences in milliseconds; each difference must stay inside the zigzag range. */
+function isoSteps(ss: string[]): boolean { let p = 0; for (const s of ss) { const m = Date.parse(s); if (Math.abs(m - p) > ZIGZAG_MAX) return false; p = m; } return true; }
+
+interface Ctx { table: string[]; tableMap: Map<string, number>; local: Map<string, number>; localList: string[]; profile: Profile; depth: number }
 
 const isPlain = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const URL_RE = /^https?:\/\//;
@@ -74,7 +83,8 @@ function encObj(w: Writer, objs: Obj[], path: string, roots: (Obj | null)[] | nu
   const top = path === "";
   const shapeId = new Map<string, number>(), shapes: string[][] = [], ids = new Array<number>(objs.length);
   for (let i = 0; i < objs.length; i++) {
-    const ks = Object.keys(objs[i]), key = ks.join("\u0001");
+    // the list itself, as JSON: joined with a separator, [] and [""] (or a key holding the separator) were one shape
+    const ks = Object.keys(objs[i]), key = JSON.stringify(ks);
     let id = shapeId.get(key); if (id === undefined) { id = shapes.length; shapeId.set(key, id); shapes.push(ks); }
     ids[i] = id;
   }
@@ -123,7 +133,7 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
     if (v === null) { anyNull = true; continue; }
     if (t !== "string") allStr = false;
     if (t !== "boolean") allBool = false;
-    if (t !== "number") { allNum = false; allInt = false; } else if (!Number.isSafeInteger(v) || Object.is(v, -0)) allInt = false;
+    if (t !== "number") { allNum = false; allInt = false; } else if (!Number.isSafeInteger(v) || Object.is(v, -0) || Math.abs(v) > ZIGZAG_MAX) allInt = false;
     if (!Array.isArray(v)) allArr = false;
     if (!isPlain(v)) allObj = false;
   }
@@ -137,7 +147,8 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
   if (allNum) { w.u8(T.NUM); for (const v of vals as number[]) w.str(String(v)); return; }
   if (allStr) {
     const ss = vals as string[];
-    if (ss.every((s) => ISO_RE.test(s) && new Date(Date.parse(s)).toISOString() === s)) {
+    if (ss.some((s) => LONE_SURROGATE.test(s))) { w.u8(T.JSON); w.str(JSON.stringify(vals)); return; }
+    if (ss.every((s) => ISO_RE.test(s) && new Date(Date.parse(s)).toISOString() === s) && isoSteps(ss)) {
       w.u8(T.ISO); let p = 0; for (const s of ss) { const m = Date.parse(s); w.vs(m - p); p = m; } return;
     }
     const base = ctx.profile.timeBase;
@@ -146,7 +157,7 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
         const m = Date.parse(s), b = roots[i]?.[base], c = typeof b === "string" ? Date.parse(b) : NaN;
         return Number.isFinite(m) && Number.isFinite(c) && new Date(m).toUTCString() === s ? m / 1000 - Math.floor(c / 1000) : null;
       });
-      if (d.every((x) => x !== null && Number.isSafeInteger(x))) { w.u8(T.RELDATE); for (const x of d) w.vs(x as number); return; }
+      if (d.every((x) => x !== null && Number.isSafeInteger(x) && Math.abs(x) <= ZIGZAG_MAX)) { w.u8(T.RELDATE); for (const x of d) w.vs(x as number); return; }
     }
     if (ss.every((s) => URL_RE.test(s))) { w.u8(T.URL); for (const s of ss) w.vu(urlId(ctx, s)); return; }
     if (ss.every((s) => HEX_RE.test(s))) { w.u8(T.HEX); for (const s of ss) w.bytes(Buffer.from(s, "hex")); return; }
@@ -155,9 +166,10 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
     if (n >= 4 && uniq.size * 2 <= n) { w.u8(T.SDICT); w.vu(uniq.size); for (const s of uniq.keys()) w.str(s); if (uniq.size > 1) for (const s of ss) w.vu(uniq.get(s)!); return; }
     w.u8(T.STR); for (const s of ss) w.str(s); return;
   }
+  if ((allArr || allObj) && (ctx.depth >= MAX_DEPTH || (allObj && (vals as Obj[]).some((o) => Object.keys(o).some((k) => LONE_SURROGATE.test(k)))))) { w.u8(T.JSON); w.str(JSON.stringify(vals)); return; }
   if (allArr) {
     const as = vals as Json[][];
-    if (as.some((a) => a.length) && as.every((a) => a.every((s) => typeof s === "string" && URL_RE.test(s)))) {
+    if (as.some((a) => a.length) && as.every((a) => a.every((s) => typeof s === "string" && URL_RE.test(s) && !LONE_SURROGATE.test(s)))) {
       // lists of links: each kept as what it shares with the previous one at its start and end, plus its middle
       w.u8(T.URLLIST); let prev: number[] = [];
       for (const a of as) {
@@ -173,9 +185,9 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
     }
     w.u8(T.ARR); let tot = 0; for (const a of as) { w.vu(a.length); tot += a.length; }
     const flat: Json[] = new Array(tot); let k = 0; for (const a of as) for (const x of a) flat[k++] = x;
-    encCol(w, flat, path + "[]", null, ctx, true); return;
+    ctx.depth++; encCol(w, flat, path + "[]", null, ctx, true); ctx.depth--; return;
   }
-  if (allObj) { w.u8(T.OBJ); encObj(w, vals as Obj[], path, roots, ctx); return; }
+  if (allObj) { w.u8(T.OBJ); ctx.depth++; encObj(w, vals as Obj[], path, roots, ctx); ctx.depth--; return; }
   w.u8(T.JSON); w.str(JSON.stringify(vals));
 }
 
@@ -237,11 +249,12 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
     }
     case T.ARR: {
       const lens = new Array<number>(n); let tot = 0; for (let i = 0; i < n; i++) { lens[i] = r.count(); tot += lens[i]; }
-      const flat = decCol(r, tot, path + "[]", null, ctx, true); let k = 0;
+      if (++ctx.depth > MAX_DEPTH) throw new FormatError("too deep");
+      const flat = decCol(r, tot, path + "[]", null, ctx, true); let k = 0; ctx.depth--;
       for (let i = 0; i < n; i++) { out[i] = flat.slice(k, k + lens[i]); k += lens[i]; }
       return out;
     }
-    case T.OBJ: return decObj(r, n, path, roots, ctx);
+    case T.OBJ: { if (++ctx.depth > MAX_DEPTH) throw new FormatError("too deep"); const o = decObj(r, n, path, roots, ctx); ctx.depth--; return o; }
   }
   throw new FormatError("bad column type " + t);
 }
@@ -253,20 +266,27 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
 export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[] } = {}): Buffer {
   const recs = JSON.parse(JSON.stringify(records)) as Json[]; // the JSON form is what comes back: undefined, NaN, Dates
   if (!recs.every(isPlain)) throw new TypeError("records must be objects");
+  if ((recs as Obj[]).some((o) => Object.keys(o).some((k) => LONE_SURROGATE.test(k)))) throw new LoneKeyError("a record key holds a lone surrogate");
   const table = opts.table ?? [], profile = opts.profile ?? GENERIC;
-  const ctx: Ctx = { table, tableMap: new Map(table.map((s, i) => [s, i])), local: new Map(), localList: [], profile };
+  const ctx: Ctx = { table, tableMap: new Map(table.map((s, i) => [s, i])), local: new Map(), localList: [], profile, depth: 0 };
   const body = new Writer(); encObj(body, recs as Obj[], "", null, ctx);
   const w = new Writer();
   w.u8(0x52); w.u8(0x50); w.u8(VERSION); w.vu(profile.id); w.vu(recs.length); w.vu(table.length); w.vu(ctx.localList.length);
   let prev = "";
-  for (const s of ctx.localList) { let p = 0; const m = Math.min(prev.length, s.length, 255); while (p < m && prev.charCodeAt(p) === s.charCodeAt(p)) p++; w.vu(p); w.str(s.slice(p)); prev = s; }
+  for (const s of ctx.localList) { let p = 0; const m = Math.min(prev.length, s.length, 255); while (p < m && prev.charCodeAt(p) === s.charCodeAt(p)) p++; if (p > 0 && (s.charCodeAt(p - 1) & 0xfc00) === 0xd800) p--; w.vu(p); w.str(s.slice(p)); prev = s; }
   w.raw(body.out());
   return w.out();
 }
 
 /** The strings a batch added to the table (to extend a shared table once the other side has the batch). */
-export function decodeColumns(buf: Buffer, opts: { table?: string[] } = {}): { records: unknown[]; added: string[] } {
-  const r = new Reader(buf);
+export function decodeColumns(buf: Buffer, opts: { table?: string[]; maxValues?: number } = {}): { records: unknown[]; added: string[] } {
+  try { return decode(buf, opts); } catch (e) {
+    if (e instanceof FormatError) throw e;
+    throw new FormatError("bad column batch: " + (e instanceof Error ? e.message : String(e)), { cause: e });
+  }
+}
+function decode(buf: Buffer, opts: { table?: string[]; maxValues?: number }): { records: unknown[]; added: string[] } {
+  const r = new Reader(buf, opts.maxValues);
   if (r.u8() !== 0x52 || r.u8() !== 0x50) throw new FormatError("not a recpack column batch");
   const ver = r.u8(); if (ver !== VERSION) throw new FormatError("column version " + ver);
   const profile = PROFILES[r.vu()]; if (!profile) throw new FormatError("unknown profile");
@@ -276,7 +296,7 @@ export function decodeColumns(buf: Buffer, opts: { table?: string[] } = {}): { r
   const table = tableLen < full.length ? full.slice(0, tableLen) : full;
   const localList: string[] = []; let prev = "";
   for (let i = 0; i < nl; i++) { const p = r.vu(); if (p > prev.length) throw new FormatError("bad prefix"); prev = prev.slice(0, p) + r.str(); localList.push(prev); }
-  const ctx: Ctx = { table, tableMap: new Map(), local: new Map(), localList, profile };
+  const ctx: Ctx = { table, tableMap: new Map(), local: new Map(), localList, profile, depth: 0 };
   const records = decObj(r, n, "", null, ctx);
   if (r.left) throw new FormatError("trailing bytes");
   return { records, added: localList };

@@ -8,13 +8,17 @@
 //   4  columns + brotli quality 5
 import * as zlib from "node:zlib";
 import { FormatError } from "./bytes.js";
-import { decodeColumns, encodeColumns, PAGE, type Profile } from "./columns.js";
+import { decodeColumns, encodeColumns, LoneKeyError, PAGE, type Profile } from "./columns.js";
 
 export const CODEC = { JSON_ZSTD: 1, JSON_BROTLI: 2, COLUMNS_ZSTD: 3, COLUMNS_BROTLI: 4 } as const;
 export const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
 /** What this build decodes, for a handshake: "rp<codec>". */
 export const CAPS: string[] = (HAS_ZSTD ? [1, 2, 3, 4] : [2, 4]).map((c) => "rp" + c);
-const MAX_OUT = 256 * 1024 * 1024;
+/** What one block may inflate to, by default: a block from another computer cannot ask for more memory than this. */
+export const MAX_BLOCK_BYTES = 64 * 1024 * 1024;
+/** What one block may make, by default (values, for the columns). */
+export const MAX_BLOCK_VALUES = 20_000_000;
+export interface UnpackOptions { table?: string[]; maxBytes?: number; maxValues?: number }
 
 export interface Packed { codec: number; bytes: Buffer }
 export interface PackOptions { codec?: number; profile?: Profile; table?: string[] }
@@ -31,18 +35,26 @@ export function bestCodec(theirs: readonly string[] | undefined): number {
 export function pack(records: unknown[], o: PackOptions = {}): Packed {
   const codec = o.codec ?? (HAS_ZSTD ? CODEC.COLUMNS_ZSTD : CODEC.COLUMNS_BROTLI);
   if (!CAPS.includes("rp" + codec)) throw new FormatError("codec " + codec + " not available here");
-  const columns = codec === 3 || codec === 4;
-  const raw = columns ? encodeColumns(records, { profile: o.profile ?? PAGE, table: o.table }) : Buffer.from(records.map((r) => JSON.stringify(r)).join("\n"), "utf8");
-  return { codec, bytes: codec === 1 || codec === 3 ? zstd(raw) : brotli(raw) };
+  if (codec === 3 || codec === 4) {
+    try { return { codec, bytes: (codec === 3 ? zstd : brotli)(encodeColumns(records, { profile: o.profile ?? PAGE, table: o.table })) }; }
+    catch (e) {
+      // a record key with a lone surrogate cannot be a column shape: the same compressor over JSON lines keeps it
+      if (!(e instanceof LoneKeyError)) throw e;
+      return pack(records, { ...o, codec: codec === 3 ? CODEC.JSON_ZSTD : CODEC.JSON_BROTLI });
+    }
+  }
+  const raw = Buffer.from(records.map((r) => JSON.stringify(r)).join("\n"), "utf8");
+  return { codec, bytes: codec === 1 ? zstd(raw) : brotli(raw) };
 }
 
-export function unpack(p: Packed, o: { table?: string[] } = {}): unknown[] {
+export function unpack(p: Packed, o: UnpackOptions = {}): unknown[] {
+  const max = o.maxBytes ?? MAX_BLOCK_BYTES;
   if (!CAPS.includes("rp" + p.codec)) throw new FormatError("unknown codec " + p.codec);
   let raw: Buffer;
   try {
-    raw = p.codec === 1 || p.codec === 3 ? zlib.zstdDecompressSync(p.bytes, { maxOutputLength: MAX_OUT }) : zlib.brotliDecompressSync(p.bytes, { maxOutputLength: MAX_OUT });
+    raw = p.codec === 1 || p.codec === 3 ? zlib.zstdDecompressSync(p.bytes, { maxOutputLength: max }) : zlib.brotliDecompressSync(p.bytes, { maxOutputLength: max });
   } catch (e) { throw new FormatError("not decompressible: " + (e as Error).message); }
-  if (p.codec === 3 || p.codec === 4) return decodeColumns(raw, o).records;
+  if (p.codec === 3 || p.codec === 4) return decodeColumns(raw, { table: o.table, maxValues: o.maxValues ?? MAX_BLOCK_VALUES }).records;
   const s = raw.toString("utf8");
   try { return s ? s.split("\n").map((l) => JSON.parse(l)) : []; } catch { throw new FormatError("bad JSON lines"); }
 }

@@ -8,13 +8,15 @@
 // video and images are compressed already and are stored as they are, so a film costs no time spent compressing it.
 // Every chunk and the whole file carry SHA-256, so a damaged archive says which chunk is damaged instead of handing
 // out a broken file. The manifest is at the end so an archive is written in one pass, chunk after chunk.
-import { closeSync, openSync, readSync, statSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { basename } from "node:path";
 import { createHash } from "node:crypto";
 import * as zlib from "node:zlib";
 import { FormatError } from "./bytes.js";
 
 export const ARCHIVE_CHUNK = 1024 * 1024;
+/** The largest chunk an archive may declare, and the largest manifest it may carry. */
+export const MAX_ARCHIVE_CHUNK = 64 * 1024 * 1024, MAX_MANIFEST = 64 * 1024 * 1024;
 const MAGIC = Buffer.from("RPA1");
 const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
 
@@ -66,35 +68,84 @@ export function archiveInfo(file: string): ArchiveManifest {
   const size = statSync(file).size, fd = openSync(file, "r");
   try {
     if (size < 16) throw new FormatError("not a recpack archive");
-    const end = Buffer.alloc(8); readSync(fd, end, 0, 8, size - 8);
+    const end = Buffer.alloc(8); readAll(fd, end, size - 8);
     if (!end.subarray(4).equals(MAGIC)) throw new FormatError("not a recpack archive");
     const ml = end.readUInt32LE(0);
-    if (ml > size - 12 || ml > 64 * 1024 * 1024) throw new FormatError("bad manifest length");
-    const mj = Buffer.alloc(ml); readSync(fd, mj, 0, ml, size - 8 - ml);
-    const m = JSON.parse(mj.toString("utf8")) as ArchiveManifest;
-    if (!Array.isArray(m.chunks) || typeof m.sha256 !== "string") throw new FormatError("bad manifest");
-    return m;
+    if (ml > size - 12 || ml > MAX_MANIFEST) throw new FormatError("bad manifest length");
+    const mj = Buffer.alloc(ml); readAll(fd, mj, size - 8 - ml);
+    return checkManifest(JSON.parse(mj.toString("utf8")), size - 8 - ml);
   } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("bad manifest: " + (e as Error).message); }
   finally { closeSync(fd); }
 }
 
+/** Reads exactly buf.length bytes at `pos`, or says the file is short. */
+function readAll(fd: number, buf: Buffer, pos: number) {
+  let got = 0;
+  while (got < buf.length) { const n = readSync(fd, buf, got, buf.length - got, pos + got); if (n <= 0) throw new FormatError("archive is shorter than its manifest says"); got += n; }
+}
+const HEX64 = /^[0-9a-f]{64}$/;
+const isCount = (v: unknown, max: number) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
 /**
- * Unpacks the archive into `dest`, checking every chunk and the whole file; a damaged chunk is named in the error and
- * nothing is left claiming to be the file (the caller writes to a temporary name and renames it on success).
+ * Every field the reader will use, checked before it is used: types, a codec it knows, chunk sizes within the declared
+ * chunk (64 MB at most), chunks one after another from the start and none past the manifest, raw sizes that add up to the
+ * file, the last chunk the only short one, SHA-256 in its form.
  */
-export function extractFile(file: string, dest: string): ArchiveManifest {
-  const m = archiveInfo(file), fd = openSync(file, "r"), out = openSync(dest, "w"), whole = createHash("sha256");
+function checkManifest(m: unknown, manifestAt: number): ArchiveManifest {
+  const bad = (why: string): never => { throw new FormatError("bad manifest: " + why); };
+  if (!m || typeof m !== "object") bad("not an object");
+  const x = m as Record<string, unknown>;
+  if (typeof x.name !== "string" || typeof x.mime !== "string") bad("name");
+  if (typeof x.sha256 !== "string" || !HEX64.test(x.sha256)) bad("sha256");
+  if (!isCount(x.chunk, MAX_ARCHIVE_CHUNK) || (x.chunk as number) < 1) bad("chunk size");
+  if (!isCount(x.size, Number.MAX_SAFE_INTEGER)) bad("size");
+  if (!Array.isArray(x.chunks)) bad("chunks");
+  const chunk = x.chunk as number, size = x.size as number, list = x.chunks as unknown[];
+  if (list.length !== Math.ceil(size / chunk)) bad("chunk count");
+  let at = MAGIC.length, total = 0;
+  for (const [i, c0] of list.entries()) {
+    const c = c0 as Record<string, unknown>;
+    if (!c || typeof c !== "object") bad(`chunk ${i}`);
+    if (c.at !== at) bad(`chunk ${i}: not where the one before ended`);
+    if (c.codec !== 0 && c.codec !== 1) bad(`chunk ${i}: codec`);
+    if (!isCount(c.raw, chunk) || (c.raw as number) < 1) bad(`chunk ${i}: size`);
+    if (i < list.length - 1 && c.raw !== chunk) bad(`chunk ${i}: short chunk before the last`);
+    if (!isCount(c.len, MAX_ARCHIVE_CHUNK + 1024) || (c.codec === 0 && c.len !== c.raw)) bad(`chunk ${i}: length`);
+    if (typeof c.sha256 !== "string" || !HEX64.test(c.sha256)) bad(`chunk ${i}: sha256`);
+    at += 5 + (c.len as number); total += c.raw as number;
+    if (at > manifestAt) bad(`chunk ${i}: past the manifest`);
+  }
+  if (at !== manifestAt) bad("bytes between the chunks and the manifest");
+  if (total !== size) bad("sizes do not add up");
+  return m as ArchiveManifest;
+}
+
+/**
+ * Unpacks the archive into `dest`, checking every chunk and the whole file. It writes `dest`.part and renames it only when
+ * everything matched, so a damaged chunk (named in the error) leaves nothing behind. An existing `dest` is kept unless
+ * `overwrite` is set.
+ */
+export function extractFile(file: string, dest: string, o: { overwrite?: boolean } = {}): ArchiveManifest {
+  if (!o.overwrite && existsSync(dest)) throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
+  const part = dest + ".part";
+  const m = archiveInfo(file), fd = openSync(file, "r"), out = openSync(part, "w"), whole = createHash("sha256");
+  let ok = false;
   try {
     for (const [i, c] of m.chunks.entries()) {
-      const head = Buffer.alloc(5); readSync(fd, head, 0, 5, c.at);
+      const head = Buffer.alloc(5); readAll(fd, head, c.at);
       if (head.readUInt32LE(0) !== c.len + 1 || head[4] !== c.codec) throw new FormatError(`chunk ${i}: bad header`);
-      const data = Buffer.alloc(c.len); readSync(fd, data, 0, c.len, c.at + 5);
+      const data = Buffer.alloc(c.len); readAll(fd, data, c.at + 5);
       let raw: Buffer;
       try { raw = c.codec === 1 ? zlib.zstdDecompressSync(data, { maxOutputLength: m.chunk + 1024 }) : data; } catch { throw new FormatError(`chunk ${i}: not decompressible`); }
       if (raw.length !== c.raw || createHash("sha256").update(raw).digest("hex") !== c.sha256) throw new FormatError(`chunk ${i}: damaged`);
-      whole.update(raw); writeSync(out, raw);
+      whole.update(raw);
+      for (let w = 0; w < raw.length;) w += writeSync(out, raw, w);
     }
     if (whole.digest("hex") !== m.sha256) throw new FormatError("the file does not match its checksum");
-    return m;
-  } finally { closeSync(fd); closeSync(out); }
+    ok = true;
+  } finally {
+    closeSync(fd); closeSync(out);
+    if (!ok) rmSync(part, { force: true });
+  }
+  renameSync(part, dest);
+  return m;
 }

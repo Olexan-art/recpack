@@ -26,9 +26,14 @@ export class Writer {
 
 export class FormatError extends Error {}
 
+/** A lone surrogate: UTF-8 cannot carry it (it would come back as U+FFFD), so such strings go as JSON text instead. */
+export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+/** Integers go through zigzag, which doubles them; past this magnitude the doubled value is no longer exact. */
+export const ZIGZAG_MAX = 2 ** 52;
+
 export class Reader {
   p = 0;
-  constructor(private b: Buffer) {}
+  constructor(private b: Buffer, budget = 20_000_000) { this.budget = budget; }
   private has(k: number) { if (this.p + k > this.b.length) throw new FormatError("truncated"); }
   u8(): number { this.has(1); return this.b[this.p++]; }
   vu(): number {
@@ -53,7 +58,7 @@ export class Reader {
    * A count read from the data. Values repeated in a column cost no bytes each, so a count cannot be checked against
    * what is left; a block as a whole may make at most 20 million values (a hostile or broken one stops there).
    */
-  private budget = 20_000_000;
+  private budget: number;
   count(): number { const n = this.vu(); this.spend(n); return n; }
   spend(n: number) { this.budget -= n; if (n > 10_000_000 || this.budget < 0) throw new FormatError("count too large"); }
   get left() { return this.b.length - this.p; }

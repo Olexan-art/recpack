@@ -74,7 +74,27 @@ Blocks may come from another computer. The reader refuses to read past the end, 
 refuses unknown codecs and column types, and sets every key as an own property (`__proto__` included).
 `test/recpack.test.ts` feeds it truncated and bit-flipped blocks.
 
-## Next
+## 1.2.1: what comes back is what went in
+
+Fixed in the encoder only, so every older decoder reads the new blocks and every older block reads as before:
+
+- two addresses that differ inside an emoji no longer share half of it (front-coding stops before a surrogate pair);
+- integers past 2^52 (and ISO times further apart than that in milliseconds) keep their value and sign;
+- a string or key with a lone surrogate is kept as JSON text instead of turning into U+FFFD; a top-level key of that
+  kind makes `pack` use JSON lines with the same compressor;
+- a record with no keys and a record whose only key is "" are no longer one shape (found by the generated test);
+- objects nested deeper than 64 are kept as one JSON column.
+
+The decoder: anything wrong with a block is a `FormatError` (with `cause`), never a `RangeError` or `SyntaxError`;
+`unpack(p, { maxBytes, maxValues })`, by default 64 MB and 20 million values. Archives: every manifest field is checked
+before it is used (chunks one after another, sizes adding up, a codec it knows, SHA-256 in form, 64 MB chunks at most),
+short reads are an error, and `extractFile` writes `dest.part` and renames it only when every check passed; an existing
+file is kept unless `overwrite`.
+
+`test/property.test.ts` packs 2000 generated batches through every codec (`RECPACK_CASES=20000` for more) and feeds
+mutated and random bytes to every decoder.
+
+
 
 - Delta against the previous crawl of the same site: an unchanged page as an id and a hash (about 30 bytes).
 - Per-site string tables and zstd dictionaries.
