@@ -3,6 +3,11 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.10.3 - 2026-11-28
+
+- **CommonJS consumers resolve the package**: every export has a `default` condition beside `import` (tsx in CommonJS
+  mode and `require` on Node 22.12+ failed with `ERR_PACKAGE_PATH_NOT_EXPORTED`). Nothing else changes.
+
 ## 1.10.2 - 2026-11-28
 
 A security release - please update.
