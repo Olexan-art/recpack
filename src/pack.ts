@@ -12,8 +12,8 @@
 import * as zlib from "node:zlib";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { FormatError } from "./bytes.js";
-import { decodeColumns, encodeColumns, LoneKeyError, PAGE, type Profile, MAX_DEPTH } from "./columns.js";
+import { FormatError, scanJson } from "./bytes.js";
+import { decodeColumns, encodeColumns, LoneKeyError, PAGE, type Profile, MAX_DEPTH, checkDepth } from "./columns.js";
 
 export const CODEC = { JSON_ZSTD: 1, JSON_BROTLI: 2, COLUMNS_ZSTD: 3, COLUMNS_BROTLI: 4, COLUMNS2_ZSTD: 5, COLUMNS2_BROTLI: 6, COLUMNS2_ZSTD_DICT: 7 } as const;
 export const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
@@ -56,19 +56,7 @@ const BR = { available: true, compress: (b: Buffer) => zlib.brotliCompressSync(b
  * the column codecs keep. Parsing first would have made the values the limit is there to stop (64 MB of "0" lines are
  * 32 million of them, from a block of a few KB).
  */
-function checkLines(raw: Buffer, maxValues: number) {
-  let values = raw.length ? 1 : 0, depth = 0, inStr = false;
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i]!;
-    if (inStr) { if (c === 0x5c) i++; else if (c === 0x22) inStr = false; continue; } // \ skips the next byte; " ends
-    if (c === 0x22) inStr = true;
-    else if (c === 0x5b || c === 0x7b) { if (++depth > MAX_DEPTH) throw new FormatError(`nested deeper than ${MAX_DEPTH}`); values++; }
-    else if (c === 0x5d || c === 0x7d) depth--;
-    else if (c === 0x2c || c === 0x0a) values++;
-    else continue;
-    if (values > maxValues) throw new FormatError(`more than maxValues (${maxValues}) values`);
-  }
-}
+function checkLines(raw: Buffer, maxValues: number) { scanJson(raw, maxValues, MAX_DEPTH); }
 const lines = { encode: (records: unknown[]) => Buffer.from(records.map((r) => JSON.stringify(r)).join("\n"), "utf8"),
   decode: (raw: Buffer, o: UnpackOptions = {}) => {
     checkLines(raw, o.maxValues ?? MAX_BLOCK_VALUES);
@@ -91,6 +79,9 @@ export function registerDictionary(d: Buffer): string { const id = dictionaryId(
  */
 export function makeDictionary(samples: unknown[], o: { maxBytes?: number; batch?: number; profile?: Profile } = {}): Buffer {
   const max = o.maxBytes ?? 110 * 1024, batch = o.batch ?? 10, parts: Buffer[] = [];
+  // 1.10.5: a batch of 0 looped for ever
+  if (!Number.isSafeInteger(batch) || batch < 1) throw new RangeError(`batch ${batch}: a whole number, 1 or more`);
+  if (!Number.isSafeInteger(max) || max < 0) throw new RangeError(`maxBytes ${max}: a whole number, 0 or more`);
   for (let i = 0; i < samples.length; i += batch) parts.push(encodeColumns(samples.slice(i, i + batch), { profile: o.profile ?? PAGE, version: 2 }));
   const all = Buffer.concat(parts);
   return Buffer.from(all.length > max ? all.subarray(all.length - max) : all);
@@ -157,6 +148,7 @@ function layout(records: unknown[], o: PackOptions, codec: number): { codec: num
 const defaultCodec = () => (HAS_ZSTD ? CODEC.COLUMNS_ZSTD : CODEC.COLUMNS_BROTLI);
 
 export function pack(records: unknown[], o: PackOptions = {}): Packed {
+  checkDepth(records);
   const want = o.codec ?? defaultCodec();
   if (!CAPS.includes("rp" + want)) throw new FormatError("codec " + want + " not available here");
   const { codec, raw } = layout(records, o, want);
@@ -172,6 +164,7 @@ export function unpack(p: Packed, o: UnpackOptions = {}): unknown[] {
 
 /** 1.4: pack with the compression off the main thread (zlib's thread pool); the layout itself is still built here. */
 export async function packAsync(records: unknown[], o: PackOptions = {}): Promise<Packed> {
+  checkDepth(records);
   const want = o.codec ?? defaultCodec();
   if (!CAPS.includes("rp" + want)) throw new FormatError("codec " + want + " not available here");
   const { codec, raw } = layout(records, o, want), c = codecOf(codec);

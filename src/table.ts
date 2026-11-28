@@ -109,7 +109,8 @@ export async function packTableAsync(cols: Table, opts: TableOptions = {}): Prom
   return assemble(header, await Promise.all(raws.map((b) => zstdAsync(b, { params: { [zlib.constants.ZSTD_c_compressionLevel]: level } }) as Promise<Buffer>)));
 }
 
-export type UnpackedTable = { rows: number; cols: Record<string, number[] | string[]>; extra: unknown };
+/** 1.10.5: what a column comes back as - a Float64Array with `typed` (numbers without nulls), else a list that may hold nulls. */
+export type UnpackedTable = { rows: number; cols: Record<string, Float64Array | Array<number | null> | Array<string | null> | Array<boolean | null>>; extra: unknown };
 
 /**
  * Reads a table back. `maxRows` caps what one file may make (default 100 million rows): a broken file stops there
@@ -239,7 +240,13 @@ export function orderBy(cols: Table, keys: string[]): number[] {
 /** The same columns in the given row order. */
 export function reorder<T extends Table>(cols: T, ord: number[]): T {
   const o: Table = {};
-  for (const [n, c] of Object.entries(cols)) { const a = new Array(ord.length); for (let k = 0; k < ord.length; k++) a[k] = c[ord[k]!]; o[n] = a; }
+  for (const [n, c] of Object.entries(cols)) {
+    // 1.10.5: a typed array stays one (a Float64Array came back as an Array), and a column named "__proto__" stays a
+    // column (an assignment set the prototype instead)
+    const a = (ArrayBuffer.isView(c) ? new (c.constructor as new (n: number) => Float64Array)(ord.length) : new Array(ord.length)) as unknown as Array<unknown>;
+    for (let k = 0; k < ord.length; k++) a[k] = c[ord[k]!];
+    Object.defineProperty(o, n, { value: a, enumerable: true, writable: true, configurable: true });
+  }
   return o as T;
 }
 

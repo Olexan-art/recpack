@@ -36,6 +36,27 @@ export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\u
 /** Integers go through zigzag, which doubles them; past this magnitude the doubled value is no longer exact. */
 export const ZIGZAG_MAX = 2 ** 52;
 
+/**
+ * 1.10.5: JSON text measured on its bytes before it is parsed: the values it would make (each array, object, comma-
+ * separated item and line) against `maxValues`, and its nesting against `maxDepth`. Returns the count. Used by the
+ * JSON-lines codecs and by column values kept as JSON text, so every codec keeps the same limits.
+ */
+export function scanJson(raw: Uint8Array, maxValues: number, maxDepth: number): number {
+  let values = raw.length ? 1 : 0, depth = 0, inStr = false;
+  if (values > maxValues) throw new FormatError(`more than maxValues (${maxValues}) values`);
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]!;
+    if (inStr) { if (c === 0x5c) i++; else if (c === 0x22) inStr = false; continue; }
+    if (c === 0x22) inStr = true;
+    else if (c === 0x5b || c === 0x7b) { if (++depth > maxDepth) throw new FormatError(`nested deeper than the limit (${maxDepth} here)`); values++; }
+    else if (c === 0x5d || c === 0x7d) depth--;
+    else if (c === 0x2c || c === 0x0a) values++;
+    else continue;
+    if (values > maxValues) throw new FormatError(`more than maxValues (${maxValues}) values`);
+  }
+  return values;
+}
+
 export class Reader {
   p = 0;
   constructor(private b: Buffer, budget = 20_000_000) { this.budget = budget; }
@@ -67,6 +88,8 @@ export class Reader {
    */
   private budget: number;
   count(): number { const n = this.vu(); this.spend(n); return n; }
+  /** 1.10.5: what is left of the block's budget of values. */
+  get remaining(): number { return Math.max(0, this.budget); }
   spend(n: number) { this.budget -= n; if (n > 10_000_000 || this.budget < 0) throw new FormatError("count too large"); }
   get left() { return this.b.length - this.p; }
 }

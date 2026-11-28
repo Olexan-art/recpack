@@ -58,7 +58,8 @@ shape count vu | each shape: key count vu, keys as str | if shape count > 1: a s
 ```
 
 A shape is the object's key list in order; objects come back with their keys in that order (`__proto__` set as an own
-property). Objects nested deeper than 64 levels are written as one JSON column; decoders refuse deeper nesting.
+property). Records nested deeper than 64 levels (the record counts as one) are refused by the writer (1.10.5; earlier
+writers kept such values as one JSON column); decoders refuse deeper nesting, in a JSON column too.
 
 **Column**: `type u8 | body`, for n values (n = 0: nothing at all).
 
@@ -82,7 +83,7 @@ property). Objects nested deeper than 64 levels are written as one JSON column; 
 | 15 | B64 | n × bytes (canonical base64 ≥ 16 chars) |
 
 **JSON fallbacks.** A writer uses type 0 for: strings with a lone surrogate, link lists or objects whose strings or keys
-have one, nesting past 64. A top-level key with a lone surrogate cannot be a shape: `pack` then writes JSON lines
+have one. A top-level key with a lone surrogate cannot be a shape: `pack` then writes JSON lines
 (codec 3 → 1, 4 → 2).
 
 **Profiles.** 0 GENERIC (nothing derived). 1 PAGE: `first` = crawledAt, url, title, metaDescription, wordCount;

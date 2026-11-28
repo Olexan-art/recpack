@@ -12,7 +12,7 @@ Blocks, tables and archives may come from another computer or from a damaged dis
 | Any bytes given to `unpack`, `decodeColumns`, `unpackTable` | A result or a `FormatError`; never another exception, never a hang |
 | A block that inflates without end | Refused past `maxBytes` (64 MiB by default) |
 | A block that makes millions of values from a few bytes | Refused past `maxValues` (20 million by default) |
-| Nesting deeper than 64 | Refused |
+| Nesting deeper than 64 | Refused, in every codec and in values kept as JSON text (1.10.5); `pack` refuses such records with a `RangeError` |
 | Keys such as `__proto__` | Set as own properties, never a prototype change |
 | An archive manifest with sizes, offsets or counts that do not fit | Refused before anything is allocated or read |
 | A damaged archive chunk | Named in the error; nothing is left at the destination (`.part`, then rename) |

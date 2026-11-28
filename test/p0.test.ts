@@ -33,11 +33,13 @@ test("lone surrogates survive the columns: in values, addresses, dictionaries, l
   same([{ "top\ud800": 1 }], 4);
 });
 
-test("deep nesting is kept (as JSON past the depth limit), and a decoder error is always a FormatError", () => {
-  let deep: unknown = 1; for (let i = 0; i < 200; i++) deep = { d: deep };
+test("deep nesting up to 64 levels is kept, deeper is refused by pack (1.10.5), and a decoder error is always a FormatError", () => {
+  let deep: unknown = 1; for (let i = 0; i < 63; i++) deep = { d: deep };
   same([{ deep }, { deep }]);
-  let arr: unknown = 1; for (let i = 0; i < 200; i++) arr = [arr];
+  let arr: unknown = 1; for (let i = 0; i < 63; i++) arr = [arr];
   same([{ arr }]);
+  let far: unknown = 1; for (let i = 0; i < 200; i++) far = [far];
+  for (const codec of [1, 2, 3, 4, 5, 6] as const) assert.throws(() => pack([{ far }], { codec }), RangeError);
   // a hand-made batch whose ISO column decodes to an impossible date, and one with a broken JSON column
   const good = encodeColumns([{ t: "2026-01-01T00:00:00.000Z", m: [1, "a", { z: true }] }, { t: "2026-01-02T00:00:00.000Z", m: "b" }]);
   for (let k = 3; k < good.length; k++) for (const x of [0xff, 0x7f, 0x00]) {

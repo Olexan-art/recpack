@@ -16,7 +16,12 @@ for (const codec of [1, 2]) {
   });
   test(`codec ${codec}: nesting deeper than 64 is a FormatError`, () => {
     let deep: unknown = 1; for (let i = 0; i < 65; i++) deep = { k: deep };
-    assert.throws(() => unpack(pack([deep as object], { codec })), (e) => e instanceof FormatError && /deep/.test(e.message));
+    // 1.10.5: pack refuses such a record, so the block is made by hand (a hostile writer's)
+    const zlib = require("node:zlib") as typeof import("node:zlib");
+    const text = Buffer.from(JSON.stringify(deep));
+    const bytes = codec === 1 ? zlib.zstdCompressSync(text) : zlib.brotliCompressSync(text);
+    assert.throws(() => unpack({ codec, bytes }), (e) => e instanceof FormatError && /deep/.test(e.message));
+    assert.throws(() => pack([deep as object], { codec }), RangeError);
     let ok: unknown = 1; for (let i = 0; i < 63; i++) ok = [ok];
     assert.deepEqual(unpack(pack([{ ok }], { codec })), [{ ok }]);
   });

@@ -62,7 +62,7 @@ test("the edges of exactness: ±2^52, ±(2^52+1), the safe-integer limits, big d
   const steps = [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, 0, Number.MIN_SAFE_INTEGER];
   const s = ["\ud800", "a\udc00b", "ok", "\ud83d\ude00", "\ud800"];
   const back = unpackTable(packTable({ big, steps, s, d: ["\ud800", "\ud800", "\ud800", "x", "\ud800"] }, { ragged: true, delta: ["steps"] })).cols;
-  assert.ok(back.big.every((x, k) => Object.is(x, big[k])), "every value, -0 included");
+  assert.ok((back.big as Array<number | null>).every((x, k) => Object.is(x, big[k])), "every value, -0 included");
   assert.deepEqual(back.steps, steps);
   assert.deepEqual(back.s, s);
   assert.deepEqual(back.d, ["\ud800", "\ud800", "\ud800", "x", "\ud800"]);

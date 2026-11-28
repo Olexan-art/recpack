@@ -3,6 +3,26 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.10.5 - unreleased
+
+- **Every codec keeps the same limits.** A column kept as JSON text (type 0: lone surrogates, deep values) is measured
+  on its bytes before it is parsed, as JSON lines are since 1.10.4: its values count against what is left of the block's
+  `maxValues`, its nesting against what is left of the 64 levels at that column. Before, such a column was parsed
+  whole first, past both limits.
+- **Behaviour change: `pack`, `packAsync` and `encodeColumns` refuse records nested deeper than 64 levels** (the
+  record counts as one) with a `RangeError`, in every codec. Before, the column codecs kept such values as JSON text
+  and the JSON-lines codecs wrote them, and the decoders, which hold to 64 levels, could refuse what had been packed.
+  What packs now unpacks.
+- `reorder` keeps a column named `__proto__` as an own column (an assignment changed the prototype) and keeps a
+  `Float64Array` a `Float64Array` (it came back as an Array).
+- `makeDictionary` throws a `RangeError` for a `batch` that is not a whole number of 1 or more (`batch: 0` looped
+  for ever), and for a `maxBytes` that is not a whole number of 0 or more.
+- `maxValues: 0` refuses any non-empty JSON-lines block (`[0]`, `[true]`, `[null]`): the first value was counted
+  but not checked.
+- Types: `UnpackedTable` columns are `Float64Array | Array<number | null> | Array<string | null> | Array<boolean | null>`,
+  as they come back (it said `number[] | string[]`). TypeScript code calling array methods on a column may need to
+  narrow it first.
+
 ## 1.10.4 - 2026-11-28
 
 - The JSON-lines codecs (1 and 2) keep `maxValues` and the 64-level nesting limit, as the column codecs do: the bytes are

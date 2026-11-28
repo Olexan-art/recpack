@@ -1,6 +1,6 @@
 {
   "name": "@hromada/recpack",
-  "version": "1.10.4",
+  "version": "1.10.5",
   "type": "module",
   "description": "Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives.",
   "license": "Apache-2.0",

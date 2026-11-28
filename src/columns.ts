@@ -8,10 +8,27 @@
 // Batch:  "R" "P" version | count | table length used | new strings (front-coded) | the records as one object column
 // Column: u8 type, then the type's data (below). Objects keep their key orders as shapes and recurse per key.
 import { createHash } from "node:crypto";
-import { FormatError, LONE_SURROGATE, Reader, Writer, ZIGZAG_MAX } from "./bytes.js";
+import { FormatError, LONE_SURROGATE, Reader, Writer, ZIGZAG_MAX, scanJson } from "./bytes.js";
 
-/** Objects and arrays nested deeper than this are kept as one JSON column (and a decoder refuses anything deeper). */
+/** Nesting limit: pack refuses records deeper than this (1.10.5), and a decoder refuses anything deeper, in a JSON column too. */
 export const MAX_DEPTH = 64;
+/**
+ * 1.10.5: records nested deeper than MAX_DEPTH (containers, the record itself included) are refused when they are packed,
+ * by every codec: what packs, unpacks. (Before, the column codecs kept such values as JSON text and the JSON-lines ones
+ * packed them, and decoders that hold to 64 levels refused them.)
+ */
+export function checkDepth(records: unknown[]) {
+  const stack: Array<[unknown, number]> = [];
+  for (const r of records) {
+    stack.push([r, 1]);
+    while (stack.length) {
+      const [v, d] = stack.pop()!;
+      if (v === null || typeof v !== "object") continue;
+      if (d > MAX_DEPTH) throw new RangeError(`a record nested deeper than ${MAX_DEPTH} levels`);
+      for (const x of Array.isArray(v) ? v : Object.values(v as object)) if (x !== null && typeof x === "object") stack.push([x, d + 1]);
+    }
+  }
+}
 
 const T = { JSON: 0, BOOL: 1, INT: 2, NUM: 3, STR: 4, SDICT: 5, URL: 6, ARR: 7, URLLIST: 8, OBJ: 9, NULLABLE: 10, DERIVE: 11, ISO: 12, RELDATE: 13, HEX: 14, B64: 15 } as const;
 /** Column batch versions: 1 (recpack 1.0) and 2 (1.4: the batch names its profile's and its shared table's hashes). */
@@ -241,7 +258,14 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
       for (let i = 0; i < n; i++) out[i] = pres[i] ? inner[j++]! : null;
       return out;
     }
-    case T.JSON: { const v = JSON.parse(r.str()); if (!Array.isArray(v) || v.length !== n) throw new FormatError("bad json column"); return v; }
+    case T.JSON: {
+      // 1.10.5: measured before it is parsed - its values against what is left of the block's budget, its nesting against
+      // what is left of the 64 levels at this column (one more for the list the column's values are kept in)
+      const b = r.bytes();
+      r.spend(scanJson(b, r.remaining, MAX_DEPTH - ctx.depth));
+      let v: unknown; try { v = JSON.parse(b.toString("utf8")); } catch { throw new FormatError("bad json column"); }
+      if (!Array.isArray(v) || v.length !== n) throw new FormatError("bad json column"); return v;
+    }
     case T.BOOL: { const b = r.bits(n); for (let i = 0; i < n; i++) out[i] = !!b[i]; return out; }
     case T.INT: for (let i = 0; i < n; i++) out[i] = r.vs(); return out;
     case T.NUM: for (let i = 0; i < n; i++) { const v = Number(r.str()); if (!Number.isFinite(v)) throw new FormatError("bad number"); out[i] = v; } return out;
@@ -292,6 +316,7 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
  * refers into it and carries only the strings it adds. Empty: the batch stands alone.
  */
 export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[]; version?: 1 | 2; /** 1.6: the records are already plain JSON (parsed from JSON, no undefined, NaN, Date or class): the copy that makes them so is skipped */ normalized?: boolean } = {}): Buffer {
+  checkDepth(records);
   // the JSON form is what comes back: undefined, NaN, Dates (unless the caller says the records are JSON already)
   const recs = (opts.normalized ? records : JSON.parse(JSON.stringify(records))) as Json[];
   if (!recs.every(isPlain)) throw new TypeError("records must be objects");
