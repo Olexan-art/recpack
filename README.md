@@ -12,7 +12,9 @@ string, byte for byte**: key order, numbers past 2^53, lone surrogates and all. 
 between two versions of a nested object, and files of any size in checked, content-defined chunks. Nothing but
 Node's own `zlib`.
 
-<!-- demo: recpack-demo.gif - 1.7 MB of crawled pages -> 119 KB, unpacked byte-exact; a table of 2.3M rows -->
+<img alt="200 crawled pages: 1.73 MB of JSON packed to 102 KB, unpacked byte-exact" src="https://raw.githubusercontent.com/Olexan-art/recpack/main/docs/demo.gif">
+
+<sub>One block of all 200 pages (x16.9); the table below packs them in batches of 50 (x14.6).</sub>
 
 ```ts
 import { pack, unpack, packTable, unpackTable } from "recpack";
