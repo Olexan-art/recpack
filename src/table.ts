@@ -94,12 +94,16 @@ export type UnpackedTable = { rows: number; cols: Record<string, number[] | stri
  * Reads a table back. `maxRows` caps what one file may make (default 100 million rows): a broken file stops there
  * rather than taking the memory. Unknown kinds, short columns and trailing bytes are a FormatError.
  */
-export function unpackTable(buf: Buffer, maxRows = 100_000_000): UnpackedTable {
+/** 1.5: what one table may make: rows a column (100 million), bytes a column once inflated (512 MiB), columns (10 000). */
+export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number }
+export function unpackTable(buf: Buffer, opts: number | UnpackTableOptions = {}): UnpackedTable {
+  const o = typeof opts === "number" ? { maxRows: opts } : opts;
+  const maxRows = o.maxRows ?? 100_000_000, maxBytes = o.maxBytes ?? 512 * 1024 * 1024, maxColumns = o.maxColumns ?? 10_000;
   if (buf.length < 4 || !buf.subarray(0, 4).equals(MAGIC)) throw new FormatError("not a table");
   const r = new Reader(buf.subarray(4));
   let meta: Meta;
   try { meta = JSON.parse(r.bytes().toString("utf8")) as Meta; } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("bad table header"); }
-  if (!meta || !Number.isSafeInteger(meta.rows) || meta.rows < 0 || meta.rows > maxRows || !Array.isArray(meta.cols)) throw new FormatError("bad table header");
+  if (!meta || !Number.isSafeInteger(meta.rows) || meta.rows < 0 || meta.rows > maxRows || !Array.isArray(meta.cols) || meta.cols.length > maxColumns) throw new FormatError("bad table header");
   const out: Record<string, number[] | string[]> = {};
   // own properties, "__proto__" included
   const set = (k: string, v: number[] | string[]) => Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
@@ -108,7 +112,10 @@ export function unpackTable(buf: Buffer, maxRows = 100_000_000): UnpackedTable {
     const rows = c.n === undefined ? meta.rows : c.n;
     if (!Number.isSafeInteger(rows) || rows < 0 || rows > maxRows) throw new FormatError(`column ${c.name}: bad length`);
     let body: Buffer;
-    try { body = zlib.zstdDecompressSync(r.bytes()); } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError(`column ${c.name}: cannot decompress`); }
+    try { body = zlib.zstdDecompressSync(r.bytes(), { maxOutputLength: maxBytes }); } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError(`column ${c.name}: cannot decompress (or larger than maxBytes)`); }
+    // every value takes at least one byte (a double eight): a header claiming more rows than the bytes can hold is refused
+    // before anything is allocated for them
+    if (rows > body.length) throw new FormatError(`column ${c.name}: more rows than bytes`);
     const cr = new Reader(body);
     const str = c.json ? () => { const t = cr.str(); let v: unknown; try { v = JSON.parse(t); } catch { throw new FormatError(`column ${c.name}: bad string`); } if (typeof v !== "string") throw new FormatError(`column ${c.name}: bad string`); return v; } : () => cr.str();
     if (c.kind === "str") {

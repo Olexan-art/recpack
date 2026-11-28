@@ -3,6 +3,18 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.5.0 - 2026-11-28
+
+From an outside review, each finding with a test (`test/review.test.ts`):
+
+- `unpackTable(buf, { maxRows, maxBytes, maxColumns })`: a column that inflates past `maxBytes` (512 MiB) or claims more
+  rows than its bytes can hold is refused before memory is taken for it (a few kilobytes could ask for gigabytes).
+- Column batches: a front-coding prefix longer than 255 (what every encoder writes) is refused.
+- `tableHash` is no longer cached (a cache keyed by the array and its length kept the old hash after a string changed).
+- Delta: key orders compared as JSON lists (a key holding the old separator hid a reorder); the group of a key cached.
+- `archiveFile`: written to `.part` and renamed; a chunk size outside 1 byte - 64 MiB refused; a file that changes while
+  it is read is an error; after three chunks that did not shrink, a 64 KB sample decides whether zstd is tried at all.
+
 ## 1.4.1 - 2026-11-28
 
 - `noUncheckedIndexedAccess` on for the sources: every index read in the hot loops is bounded by its array and asserted;

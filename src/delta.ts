@@ -30,7 +30,8 @@ export function patch(prev: object, cur: object): Patch {
   if (Object.keys(s).length) out.s = s;
   if (d.length) out.d = d;
   const order = Object.keys(c), kept = Object.keys(p).filter((k) => Object.hasOwn(c, k)).concat(Object.keys(c).filter((k) => !Object.hasOwn(p, k)));
-  if (order.join("\u0001") !== kept.join("\u0001")) out.o = order;
+  // as JSON lists: joined with a separator, ["a\u0001b"] and ["a", "b"] were one order
+  if (JSON.stringify(order) !== JSON.stringify(kept)) out.o = order;
   return out;
 }
 
@@ -52,7 +53,13 @@ export function applyPatch(prev: object, pt: Patch): Obj {
 }
 
 const GROUPS = 8;
-const groupOf = (k: string) => createHash("sha256").update(k).digest()[0]! % GROUPS;
+const groups = new Map<string, number>();
+/** A key's group: the first byte of its SHA-256, cached (a hash a key of every record was most of the digests' time). */
+const groupOf = (k: string): number => {
+  let g = groups.get(k);
+  if (g === undefined) { g = createHash("sha256").update(k).digest()[0]! % GROUPS; if (groups.size < 100_000) groups.set(k, g); }
+  return g;
+};
 
 /**
  * A short digest of a record for the other side to say what changed: its keys fall in eight groups by name, each group

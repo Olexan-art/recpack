@@ -60,14 +60,12 @@ export const PROFILES: Record<number, Profile> = { 0: GENERIC, 1: PAGE };
 export function profileHash(p: Profile): Buffer {
   return createHash("sha256").update(JSON.stringify({ id: p.id, first: p.first, derive: Object.keys(p.derive).sort(), relDates: p.relDates, timeBase: p.timeBase ?? null })).digest().subarray(0, 4);
 }
-const tableHashes = new WeakMap<readonly string[], { len: number; hash: Buffer }>();
-/** 1.4: the first `len` strings of a shared table as 8 bytes (cached per table array while its length holds). */
+/**
+ * 1.4: the first `len` strings of a shared table as 8 bytes. 1.5: not cached - a cache keyed by the array and its length
+ * answered with the old hash after a string inside the array changed.
+ */
 export function tableHash(table: readonly string[], len = table.length): Buffer {
-  const c = tableHashes.get(table);
-  if (c && c.len === len) return c.hash;
-  const hash = createHash("sha256").update(JSON.stringify(len === table.length ? table : table.slice(0, len))).digest().subarray(0, 8);
-  if (len === table.length) tableHashes.set(table, { len, hash });
-  return hash;
+  return createHash("sha256").update(JSON.stringify(len === table.length ? table : table.slice(0, len))).digest().subarray(0, 8);
 }
 /** 1.4: profiles a decoder knows: the library's (0-63) and an application's own (64 and up). */
 export function profilesWith(extra: readonly Profile[] = []): Record<number, Profile> {
@@ -333,7 +331,8 @@ function decode(buf: Buffer, opts: DecodeColumnsOptions): { records: unknown[]; 
   const nl = r.count();
   const table = tableLen < full.length ? full.slice(0, tableLen) : full;
   const localList: string[] = []; let prev = "";
-  for (let i = 0; i < nl; i++) { const p = r.vu(); if (p > prev.length) throw new FormatError("bad prefix"); prev = prev.slice(0, p) + r.str(); localList.push(prev); }
+  // a prefix is at most 255 (every encoder since 1.0 writes so): a batch cannot grow a string by more than that a step
+  for (let i = 0; i < nl; i++) { const p = r.vu(); if (p > prev.length || p > 255) throw new FormatError("bad prefix"); prev = prev.slice(0, p) + r.str(); localList.push(prev); }
   const ctx: Ctx = { table, tableMap: new Map(), local: new Map(), localList, profile, depth: 0 };
   const records = decObj(r, n, "", null, ctx);
   if (r.left) throw new FormatError("trailing bytes");

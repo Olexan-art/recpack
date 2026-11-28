@@ -41,16 +41,27 @@ const zstd = (b: Buffer) => zlib.zstdCompressSync(b, { params: { [zlib.constants
 /** Packs `src` into the archive `dest`, chunk by chunk (a file of any size: never more than a chunk in memory). */
 export function archiveFile(src: string, dest: string, o: { name?: string; mime?: string; chunk?: number } = {}): ArchiveManifest {
   const chunk = o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
+  if (!Number.isSafeInteger(chunk) || chunk < 1 || chunk > MAX_ARCHIVE_CHUNK) throw new RangeError(`chunk ${chunk}: 1 byte to ${MAX_ARCHIVE_CHUNK}`);
   const size = statSync(src).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
-  const fin = openSync(src, "r"), fout = openSync(dest, "w");
+  // 1.5: written beside and renamed at the end, as extraction is: a crash or an error never leaves half an archive
+  const part = dest + ".part";
+  const fin = openSync(src, "r"), fout = openSync(part, "w");
+  let ok = false, storedRun = 0;
   try {
     let pos = writeSync(fout, MAGIC);
     const buf = Buffer.alloc(chunk);
     for (let off = 0; off < size; off += chunk) {
-      const n = readSync(fin, buf, 0, Math.min(chunk, size - off), off), raw = buf.subarray(0, n);
+      const want = Math.min(chunk, size - off);
+      let n = 0; while (n < want) { const k = readSync(fin, buf, n, want - n, off + n); if (k <= 0) break; n += k; }
+      if (n !== want) throw new FormatError("the file changed while it was archived");
+      const raw = buf.subarray(0, n);
       whole.update(raw);
       let data: Buffer = raw, codec: 0 | 1 = 0;
-      if (HAS_ZSTD) { const z = zstd(raw); if (z.length < n * 0.95) { data = z; codec = 1; } }
+      // 1.5: after three chunks in a row that did not shrink (video, audio, images), a 64 KB sample decides whether the
+      // whole chunk is worth a try: a film no longer costs zstd on every megabyte only to be stored as it was
+      const worth = storedRun < 3 || n <= 64 * 1024 || zstd(raw.subarray(0, 64 * 1024)).length < 64 * 1024 * 0.95;
+      if (HAS_ZSTD && worth) { const z = zstd(raw); if (z.length < n * 0.95) { data = z; codec = 1; } }
+      storedRun = codec ? 0 : storedRun + 1;
       const head = Buffer.alloc(5); head.writeUInt32LE(data.length + 1, 0); head[4] = codec;
       writeSync(fout, head); writeSync(fout, data);
       chunks.push({ at: pos, len: data.length, raw: n, codec, sha256: createHash("sha256").update(raw).digest("hex") });
@@ -59,8 +70,13 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
     const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks };
     const mj = Buffer.from(JSON.stringify(man)), tail = Buffer.alloc(4); tail.writeUInt32LE(mj.length, 0);
     writeSync(fout, mj); writeSync(fout, tail); writeSync(fout, MAGIC);
+    ok = true;
+    closeSync(fin); closeSync(fout);
+    renameSync(part, dest);
     return man;
-  } finally { closeSync(fin); closeSync(fout); }
+  } finally {
+    if (!ok) { try { closeSync(fin); } catch { /* closed */ } try { closeSync(fout); } catch { /* closed */ } rmSync(part, { force: true }); }
+  }
 }
 
 /** An archive's manifest, read from its end (nothing else is read). */
