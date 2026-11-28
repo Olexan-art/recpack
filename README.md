@@ -11,7 +11,28 @@ const back = unpack(block);                  // JSON.stringify(back) === JSON.st
 const codec = bestCodec(peerCaps);           // what both sides decode; 0 = send plain JSON
 ```
 
-## Codecs
+## Use
+
+Node 22.15 or later (zstd in `node:zlib`). No dependencies.
+
+```sh
+npm ci && npm run build && npm test
+```
+
+| Import | What | Stability |
+|---|---|---|
+| `recpack` | `pack`, `unpack`, `bestCodec`, `CAPS`, `FormatError`, and everything below | stable |
+| `recpack/columns` | `encodeColumns`, `decodeColumns`, profiles | stable |
+| `recpack/table` | `packTable`, `unpackTable`, `orderBy`, `reorder` | stable |
+| `recpack/archive` | `archiveFile`, `extractFile`, `archiveInfo` | stable |
+| `recpack/delta` | `patch`, `applyPatch`, `digests`, `patchByDigests` | experimental |
+| `recpack/internal` | `Writer`, `Reader` | no guarantees |
+
+Guarantees: `JSON.stringify(unpack(pack(x)))` equals `JSON.stringify(x)` for any array of JSON objects; anything wrong
+with a block is a `FormatError`. The byte layout is in FORMAT.md, what the decoders defend against in SECURITY.md,
+changes in CHANGELOG.md. Licence: Apache-2.0 (LICENSE, NOTICE).
+
+
 
 A block is `codec number + bytes`. A number is never reused; a reader that meets one it does not know throws
 `FormatError`. Peers exchange `CAPS` (`"rp1"`…) and send only what the other side decodes.

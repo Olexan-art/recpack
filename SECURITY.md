@@ -1,0 +1,31 @@
+# Security
+
+## What recpack defends against
+
+Blocks, tables and archives may come from another computer or from a damaged disk. The decoders are built for that:
+
+| Input | Guarantee |
+|---|---|
+| Any bytes given to `unpack`, `decodeColumns`, `unpackTable` | A result or a `FormatError`; never another exception, never a hang |
+| A block that inflates without end | Refused past `maxBytes` (64 MiB by default) |
+| A block that makes millions of values from a few bytes | Refused past `maxValues` (20 million by default) |
+| Nesting deeper than 64 | Refused |
+| Keys such as `__proto__` | Set as own properties, never a prototype change |
+| An archive manifest with sizes, offsets or counts that do not fit | Refused before anything is allocated or read |
+| A damaged archive chunk | Named in the error; nothing is left at the destination (`.part`, then rename) |
+
+`test/property.test.ts` packs generated records through every codec and feeds mutated and random bytes to every
+decoder; `test/p0.test.ts` holds a test for each fixed weakness.
+
+## What it does not do
+
+- It does not encrypt or sign. A block or archive says nothing about who made it; integrity against an attacker needs a
+  signature or a secure channel around it (GLLmolfar uses pvlink).
+- The delta digests (`digests`, `patchByDigests`) are 4 bytes a group: an accidental match is unlikely, a deliberate one
+  is easy. Do not use them where an attacker chooses the records.
+- Decoding is synchronous: a large block blocks the thread for as long as it takes. Use a worker for large inputs.
+
+## Reporting a vulnerability
+
+Please use GitHub's private vulnerability reporting on this repository (Security → Report a vulnerability), not a public
+issue. Supported: the latest 1.x release.
