@@ -12,6 +12,7 @@ is read by every later version.
   others. (Security review, finding R1.)
 - `archiveFile({ cdc })` takes an average chunk of 4 KB to 16 MB, an integer (`CDC_MIN_AVG`, `CDC_MAX_AVG`); anything
   else is a `RangeError` (it made degenerate chunk lists). (R2.)
+- `FormatError` has the name `FormatError` (it said `Error`).
 - `test/audit110.test.ts`: the two above, and 400 mutated archives that give the exact file back or a `FormatError`.
 - `bench/records.ts`: bytes and speed of every codec on the 200 real pages in `test/fixtures`.
 - recpack grew out of the GLLmolfar app; the README, FORMAT.md, SECURITY.md and source comments no longer refer to it.

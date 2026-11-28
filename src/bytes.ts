@@ -26,7 +26,10 @@ export class Writer {
   view(): Buffer { return this.b.subarray(0, this.n); }
 }
 
-export class FormatError extends Error {}
+export class FormatError extends Error {
+  // 1.10: the name says what it is (it said "Error" in logs and in `e.name`)
+  override name = "FormatError";
+}
 
 /** A lone surrogate: UTF-8 cannot carry it (it would come back as U+FFFD), so such strings go as JSON text instead. */
 export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
