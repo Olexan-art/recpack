@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { archiveFile, archiveFileAsync, extractFileAsync, FormatError, pack, packTable, packTableAsync, unpack, unpackTable, unpackTableAsync } from "../src/index.js";
+import { applyPatch, archiveFile, archiveFileAsync, extractFileAsync, FormatError, makeDictionary, patch, pack, registerDictionary, packTable, packTableAsync, unpack, unpackTable, unpackTableAsync } from "../src/index.js";
 
 const cols = { p: Array.from({ length: 50_000 }, (_, k) => k >> 3), c: Array.from({ length: 50_000 }, (_, k) => k % 97), u: Array.from({ length: 50_000 }, (_, k) => "/page/" + (k % 3000)) };
 
@@ -42,4 +42,34 @@ test("normalized records skip the copy through JSON and give the same block", ()
   const a = pack(recs, { codec: 3 }), b = pack(recs, { codec: 3, normalized: true });
   assert.ok(a.bytes.equals(b.bytes));
   assert.equal(JSON.stringify(unpack(b)), JSON.stringify(recs));
+});
+
+test("codec 7: a dictionary made from a site's pages shrinks small blocks of its other pages; without it, a clear error", () => {
+  const recs = gunzipSync(readFileSync(fileURLToPath(new URL("./fixtures/pages-200.jsonl.gz", import.meta.url)))).toString().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const dictionary = makeDictionary(recs.slice(0, 100));
+  let plain = 0, dict = 0;
+  for (let i = 100; i < 200; i += 10) {
+    const b = recs.slice(i, i + 10);
+    plain += pack(b, { codec: 5 }).bytes.length;
+    const d = pack(b, { codec: 7, dictionary }); dict += d.bytes.length;
+    assert.equal(JSON.stringify(unpack(d, { dictionaries: [dictionary] })), JSON.stringify(b));
+  }
+  console.log(`blocks of 10 pages: ${plain} bytes without a dictionary, ${dict} with one (${Math.round((1 - dict / plain) * 100)}% smaller)`);
+  assert.ok(dict < plain * 0.8, "at least a fifth smaller");
+  assert.throws(() => unpack(pack(recs.slice(0, 10), { codec: 7, dictionary })), /unknown dictionary/);
+  registerDictionary(dictionary);
+  assert.equal(unpack(pack(recs.slice(0, 10), { codec: 7, dictionary })).length, 10);
+});
+
+test("deep delta: one header changed and one link added cost what changed, not the whole headers and links", () => {
+  const recs = gunzipSync(readFileSync(fileURLToPath(new URL("./fixtures/pages-200.jsonl.gz", import.meta.url)))).toString().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  let flat = 0, deep = 0;
+  for (const prev of recs.slice(0, 100)) {
+    const cur = { ...prev, headers: { ...prev.headers, age: "12345" }, links: Array.isArray(prev.links) ? [...prev.links, { url: "https://site.example/new" }] : prev.links };
+    const a = patch(prev, cur), b = patch(prev, cur, { deep: true });
+    flat += JSON.stringify(a).length; deep += JSON.stringify(b).length;
+    assert.equal(JSON.stringify(applyPatch(prev, b)), JSON.stringify(cur));
+  }
+  console.log(`100 pages, one header and one link changed: ${flat} bytes of patches flat, ${deep} deep`);
+  assert.ok(deep < flat / 3);
 });

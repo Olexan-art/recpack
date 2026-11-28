@@ -1,5 +1,5 @@
 // recpack: compact, versioned blocks of JSON records. See README.md.
-export { CAPS, CODEC, DEFAULT_PREFERENCE, HAS_ZSTD, MAX_BLOCK_BYTES, MAX_BLOCK_VALUES, bestCodec, pack, packAsync, registerCodec, unpack, unpackAsync, type Codec, type Packed, type PackOptions, type UnpackOptions } from "./pack.js";
+export { CAPS, CODEC, DEFAULT_PREFERENCE, HAS_ZSTD, MAX_BLOCK_BYTES, MAX_BLOCK_VALUES, bestCodec, dictionaryId, makeDictionary, pack, packAsync, registerCodec, registerDictionary, unpack, unpackAsync, type Codec, type Packed, type PackOptions, type UnpackOptions } from "./pack.js";
 export { decodeColumns, encodeColumns, GENERIC, LoneKeyError, MAX_DEPTH, PAGE, PROFILES, profileHash, profilesWith, tableHash, type DecodeColumnsOptions, type Profile } from "./columns.js";
 export { FormatError } from "./bytes.js";
 export { applyPatch, digests, isPatch, patch, patchByDigests, type Patch } from "./delta.js";

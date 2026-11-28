@@ -8,12 +8,14 @@
 //   4  columns v1 + brotli quality 5
 //   5  columns v2 + zstd level 9        (1.4: the batch names its profile's and shared table's hashes)
 //   6  columns v2 + brotli quality 5
+//   7  columns v2 + zstd level 9 with a dictionary (1.7): 8 bytes naming the dictionary (its hash), then the frame
 import * as zlib from "node:zlib";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { FormatError } from "./bytes.js";
 import { decodeColumns, encodeColumns, LoneKeyError, PAGE, type Profile } from "./columns.js";
 
-export const CODEC = { JSON_ZSTD: 1, JSON_BROTLI: 2, COLUMNS_ZSTD: 3, COLUMNS_BROTLI: 4, COLUMNS2_ZSTD: 5, COLUMNS2_BROTLI: 6 } as const;
+export const CODEC = { JSON_ZSTD: 1, JSON_BROTLI: 2, COLUMNS_ZSTD: 3, COLUMNS_BROTLI: 4, COLUMNS2_ZSTD: 5, COLUMNS2_BROTLI: 6, COLUMNS2_ZSTD_DICT: 7 } as const;
 export const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
 /** What one block may inflate to, by default: a block from another computer cannot ask for more memory than this. */
 export const MAX_BLOCK_BYTES = 64 * 1024 * 1024;
@@ -21,8 +23,8 @@ export const MAX_BLOCK_BYTES = 64 * 1024 * 1024;
 export const MAX_BLOCK_VALUES = 20_000_000;
 
 export interface Packed { codec: number; bytes: Buffer }
-export interface PackOptions { codec?: number; profile?: Profile; table?: string[]; /** 1.6: the records are plain JSON already (see encodeColumns) */ normalized?: boolean }
-export interface UnpackOptions { table?: string[]; maxBytes?: number; maxValues?: number; profiles?: readonly Profile[] }
+export interface PackOptions { codec?: number; profile?: Profile; table?: string[]; /** 1.6: the records are plain JSON already (see encodeColumns) */ normalized?: boolean; /** 1.7: codec 7's dictionary (see makeDictionary) */ dictionary?: Buffer }
+export interface UnpackOptions { table?: string[]; maxBytes?: number; maxValues?: number; profiles?: readonly Profile[]; /** 1.7: dictionaries codec 7 blocks may name (besides those registered) */ dictionaries?: readonly Buffer[] }
 
 /**
  * 1.4: a codec as a row of the registry: its number, the cap a peer says to show it decodes it ("rp<id>"), and how it
@@ -35,8 +37,8 @@ export interface Codec {
   encode(records: unknown[], o: PackOptions): Buffer;
   decode(raw: Buffer, o: UnpackOptions): unknown[];
   /** the compressor around the layout */
-  compress(raw: Buffer): Buffer;
-  decompress(bytes: Buffer, maxBytes: number): Buffer;
+  compress(raw: Buffer, o?: PackOptions): Buffer;
+  decompress(bytes: Buffer, maxBytes: number, o?: UnpackOptions): Buffer;
   compressAsync?(raw: Buffer): Promise<Buffer>;
   decompressAsync?(bytes: Buffer, maxBytes: number): Promise<Buffer>;
 }
@@ -54,8 +56,39 @@ const cols = (version: 1 | 2) => ({
   encode: (records: unknown[], o: PackOptions) => encodeColumns(records, { profile: o.profile ?? PAGE, table: o.table, version, normalized: o.normalized }),
   decode: (raw: Buffer, o: UnpackOptions) => decodeColumns(raw, { table: o.table, maxValues: o.maxValues ?? MAX_BLOCK_VALUES, profiles: o.profiles }).records,
 });
+// ---------- 1.7: zstd with a dictionary ----------
+/** A dictionary's name: the first 8 bytes of its SHA-256, as hex. */
+export const dictionaryId = (d: Buffer) => createHash("sha256").update(d).digest().subarray(0, 8).toString("hex");
+const DICTS = new Map<string, Buffer>();
+/** Makes a dictionary known to every unpack in this process (an application registers the ones it ships or receives). */
+export function registerDictionary(d: Buffer): string { const id = dictionaryId(d); DICTS.set(id, d); return id; }
+/**
+ * A dictionary from sample records, for many small blocks of the same kind (a site's pages, one app's events): the
+ * uncompressed column layout of the samples, newest last, cut to `maxBytes` (110 KB) from the end. zstd uses it as raw
+ * content (Node has no dictionary trainer); both sides must hold the same bytes.
+ */
+export function makeDictionary(samples: unknown[], o: { maxBytes?: number; batch?: number; profile?: Profile } = {}): Buffer {
+  const max = o.maxBytes ?? 110 * 1024, batch = o.batch ?? 10, parts: Buffer[] = [];
+  for (let i = 0; i < samples.length; i += batch) parts.push(encodeColumns(samples.slice(i, i + batch), { profile: o.profile ?? PAGE, version: 2 }));
+  const all = Buffer.concat(parts);
+  return Buffer.from(all.length > max ? all.subarray(all.length - max) : all);
+}
+const ZD = {
+  available: HAS_ZSTD,
+  compress: (raw: Buffer, o?: PackOptions) => {
+    if (!o?.dictionary) throw new FormatError("codec 7 needs a dictionary");
+    return Buffer.concat([Buffer.from(dictionaryId(o.dictionary), "hex"), zlib.zstdCompressSync(raw, { ...zstdP, dictionary: o.dictionary } as zlib.ZstdOptions)]);
+  },
+  decompress: (bytes: Buffer, max: number, o?: UnpackOptions) => {
+    if (bytes.length < 8) throw new FormatError("codec 7: short block");
+    const id = bytes.subarray(0, 8).toString("hex");
+    const d = o?.dictionaries?.find((x) => dictionaryId(x) === id) ?? DICTS.get(id);
+    if (!d) throw new FormatError("codec 7: unknown dictionary " + id);
+    return zlib.zstdDecompressSync(bytes.subarray(8), { maxOutputLength: max, dictionary: d } as zlib.ZstdOptions);
+  },
+};
 const REGISTRY = new Map<number, Codec>();
-for (const c of [{ id: 1, ...lines, ...Z }, { id: 2, ...lines, ...BR }, { id: 3, ...cols(1), ...Z }, { id: 4, ...cols(1), ...BR }, { id: 5, ...cols(2), ...Z }, { id: 6, ...cols(2), ...BR }] as Codec[]) REGISTRY.set(c.id, c);
+for (const c of [{ id: 1, ...lines, ...Z }, { id: 2, ...lines, ...BR }, { id: 3, ...cols(1), ...Z }, { id: 4, ...cols(1), ...BR }, { id: 5, ...cols(2), ...Z }, { id: 6, ...cols(2), ...BR }, { id: 7, ...cols(2), ...ZD }] as Codec[]) REGISTRY.set(c.id, c);
 
 /** What this build decodes, for a handshake: "rp<codec>" (registered codecs join it). */
 export const CAPS: string[] = [...REGISTRY.values()].filter((c) => c.available).map((c) => "rp" + c.id);
@@ -77,8 +110,8 @@ export function bestCodec(theirs: readonly string[] | undefined, prefer: readonl
   return 0;
 }
 
-const isColumns = (id: number) => id >= 3 && id <= 6;
-const fallback = (id: number) => (id === 3 || id === 5 ? CODEC.JSON_ZSTD : CODEC.JSON_BROTLI);
+const isColumns = (id: number) => id >= 3 && id <= 7;
+const fallback = (id: number) => (id === 3 || id === 5 || id === 7 ? CODEC.JSON_ZSTD : CODEC.JSON_BROTLI);
 function layout(records: unknown[], o: PackOptions, codec: number): { codec: number; raw: Buffer } {
   try { return { codec, raw: codecOf(codec).encode(records, o) }; }
   catch (e) {
@@ -94,13 +127,13 @@ export function pack(records: unknown[], o: PackOptions = {}): Packed {
   const want = o.codec ?? defaultCodec();
   if (!CAPS.includes("rp" + want)) throw new FormatError("codec " + want + " not available here");
   const { codec, raw } = layout(records, o, want);
-  return { codec, bytes: codecOf(codec).compress(raw) };
+  return { codec, bytes: codecOf(codec).compress(raw, o) };
 }
 
 export function unpack(p: Packed, o: UnpackOptions = {}): unknown[] {
   const c = codecOf(p.codec);
   let raw: Buffer;
-  try { raw = c.decompress(p.bytes, o.maxBytes ?? MAX_BLOCK_BYTES); } catch (e) { throw new FormatError("not decompressible: " + (e as Error).message); }
+  try { raw = c.decompress(p.bytes, o.maxBytes ?? MAX_BLOCK_BYTES, o); } catch (e) { throw new FormatError("not decompressible: " + (e as Error).message); }
   return c.decode(raw, o);
 }
 
@@ -109,12 +142,12 @@ export async function packAsync(records: unknown[], o: PackOptions = {}): Promis
   const want = o.codec ?? defaultCodec();
   if (!CAPS.includes("rp" + want)) throw new FormatError("codec " + want + " not available here");
   const { codec, raw } = layout(records, o, want), c = codecOf(codec);
-  return { codec, bytes: c.compressAsync ? await c.compressAsync(raw) : c.compress(raw) };
+  return { codec, bytes: c.compressAsync ? await c.compressAsync(raw) : c.compress(raw, o) };
 }
 /** 1.4: unpack with the decompression off the main thread. */
 export async function unpackAsync(p: Packed, o: UnpackOptions = {}): Promise<unknown[]> {
   const c = codecOf(p.codec), max = o.maxBytes ?? MAX_BLOCK_BYTES;
   let raw: Buffer;
-  try { raw = c.decompressAsync ? await c.decompressAsync(p.bytes, max) : c.decompress(p.bytes, max); } catch (e) { throw new FormatError("not decompressible: " + (e as Error).message); }
+  try { raw = c.decompressAsync ? await c.decompressAsync(p.bytes, max) : c.decompress(p.bytes, max, o); } catch (e) { throw new FormatError("not decompressible: " + (e as Error).message); }
   return c.decode(raw, o);
 }

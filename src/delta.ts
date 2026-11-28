@@ -14,18 +14,43 @@ import { createHash } from "node:crypto";
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 type Obj = { [k: string]: Json };
 
-/** A record's change: `s` the changed or new keys with their values, `d` the keys removed, `o` the key order if it changed. */
-export interface Patch { s?: Obj; d?: string[]; o?: string[] }
+/**
+ * A record's change: `s` the changed or new keys with their values, `d` the keys removed, `o` the key order if it changed.
+ * 1.7, a deep patch (`patch(prev, cur, { deep: true })`): `n` an object key's own patch (its headers: one header changed),
+ * `a` an array key as what it keeps at its start and end and its new middle (its links: one link added).
+ */
+export interface Patch { s?: Obj; d?: string[]; o?: string[]; n?: Record<string, Patch>; a?: Record<string, { p: number; s: number; m: Json[] }> }
 
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const put = (o: Obj, k: string, v: Json) => { if (k === "__proto__") Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); else o[k] = v; };
 
 /** What changed from `prev` to `cur` (both plain objects, compared in their JSON form). */
-export function patch(prev: object, cur: object): Patch {
+export function patch(prev: object, cur: object, opts: { deep?: boolean } = {}): Patch {
   const p = JSON.parse(JSON.stringify(prev)) as Obj, c = JSON.parse(JSON.stringify(cur)) as Obj;
-  const out: Patch = {}, s: Obj = {};
-  for (const k of Object.keys(c)) if (!Object.hasOwn(p, k) || !sameJson(p[k]!, c[k]!)) put(s, k, c[k]!);
+  return diff(p, c, opts.deep ? 2 : 0);
+}
+/** The patch of two JSON objects; `deep` levels of objects and arrays inside get patches of their own when that is smaller. */
+function diff(p: Obj, c: Obj, deep: number): Patch {
+  const out: Patch = {}, s: Obj = {}, n: Record<string, Patch> = {}, a: NonNullable<Patch["a"]> = {};
+  for (const k of Object.keys(c)) {
+    const was = p[k]!, now = c[k]!;
+    if (Object.hasOwn(p, k) && sameJson(was, now)) continue;
+    if (deep > 0 && Object.hasOwn(p, k) && isObj(was) && isObj(now)) {
+      const inner = diff(was, now, deep - 1);
+      if (JSON.stringify(inner).length < JSON.stringify(now).length) { n[k] = inner; continue; }
+    }
+    if (deep > 0 && Object.hasOwn(p, k) && Array.isArray(was) && Array.isArray(now)) {
+      let pre = 0; const m = Math.min(was.length, now.length);
+      while (pre < m && sameJson(was[pre], now[pre])) pre++;
+      let suf = 0; while (suf < m - pre && sameJson(was[was.length - 1 - suf], now[now.length - 1 - suf])) suf++;
+      const mid = now.slice(pre, now.length - suf);
+      if (pre + suf > 0 && JSON.stringify(mid).length + 16 < JSON.stringify(now).length) { a[k] = { p: pre, s: suf, m: mid }; continue; }
+    }
+    put(s, k, now);
+  }
+  if (Object.keys(n).length) out.n = n;
+  if (Object.keys(a).length) out.a = a;
   const d = Object.keys(p).filter((k) => !Object.hasOwn(c, k));
   if (Object.keys(s).length) out.s = s;
   if (d.length) out.d = d;
@@ -41,11 +66,17 @@ export function patch(prev: object, cur: object): Patch {
  * before changing anything inside it.
  */
 export function applyPatch(prev: object, pt: Patch): Obj {
-  const p = prev as Obj, gone = new Set(pt.d ?? []), s = pt.s ?? {};
+  const p = prev as Obj, gone = new Set(pt.d ?? []), s = pt.s ?? {}, n = pt.n ?? {}, a = pt.a ?? {};
   const keys = pt.o ?? Object.keys(p).filter((k) => !gone.has(k)).concat(Object.keys(s).filter((k) => !Object.hasOwn(p, k)));
   const out: Obj = {};
   for (const k of keys) {
     if (Object.hasOwn(s, k)) put(out, k, s[k]!);
+    else if (Object.hasOwn(n, k)) { const was = p[k]; if (!isObj(was)) throw new Error("patch does not fit its record: " + k); put(out, k, applyPatch(was, n[k]!)); }
+    else if (Object.hasOwn(a, k)) {
+      const was = p[k], x = a[k]!;
+      if (!Array.isArray(was) || x.p + x.s > was.length) throw new Error("patch does not fit its record: " + k);
+      put(out, k, [...was.slice(0, x.p), ...x.m, ...was.slice(was.length - x.s)]);
+    }
     else if (Object.hasOwn(p, k) && !gone.has(k)) put(out, k, p[k]!);
     else throw new Error("patch does not fit its record: " + k);
   }
@@ -91,4 +122,4 @@ export function patchByDigests(prevDigest: string, cur: object, volatile: readon
   return Object.keys(s).length ? { s, o: Object.keys(c) } : { o: Object.keys(c) };
 }
 
-export const isPatch = (v: unknown): v is Patch => isObj(v) && Object.keys(v).every((k) => k === "s" || k === "d" || k === "o");
+export const isPatch = (v: unknown): v is Patch => isObj(v) && Object.keys(v).every((k) => k === "s" || k === "d" || k === "o" || k === "n" || k === "a");

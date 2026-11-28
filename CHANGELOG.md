@@ -3,6 +3,16 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.7.0 - 2026-11-28
+
+- Codec 7: columns v2 with zstd and a dictionary. The block names its dictionary by hash (8 bytes), so a reader without it
+  gets a clear `FormatError`. `makeDictionary(samples)` builds one from sample records (raw content: Node has no trainer);
+  `registerDictionary`, `unpack(p, { dictionaries })`. On real pages, blocks of 10 with a dictionary from 100 others:
+  42% smaller (93.8 KB -> 54.1 KB). Works in Node and in Electron's zlib. Not preferred by `bestCodec` by default.
+- Deep delta: `patch(prev, cur, { deep: true })` gives an object key its own patch (`n`) and an array key what it keeps at
+  both ends plus its new middle (`a`), two levels down, when that is smaller. 100 real pages with one header changed and
+  one link added: 9 KB of patches instead of 95 KB. Opt-in: an older `applyPatch` does not know `n` and `a`.
+
 ## 1.6.0 - 2026-11-28
 
 - `encodeColumns` / `pack` take `normalized: true` for records that are plain JSON already (parsed from JSON): the copy

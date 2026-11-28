@@ -40,7 +40,7 @@ test("columns: byte-exact JSON back, every awkward value and key order included"
 
 test("pack and unpack through every codec this build has", () => {
   const recs = pages(50);
-  for (const c of CAPS.map((x) => Number(x.slice(2)))) same(unpack(pack(recs, { codec: c })), JSON.parse(JSON.stringify(recs)));
+  for (const c of CAPS.map((x) => Number(x.slice(2)))) { const dictionary = Buffer.from("recpack test dictionary ".repeat(100)); same(unpack(pack(recs, { codec: c, dictionary }), { dictionaries: [dictionary] }), JSON.parse(JSON.stringify(recs))); }
 });
 
 test("a shared string table: a batch carries only what it adds", () => {

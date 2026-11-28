@@ -26,6 +26,7 @@ A block is a codec number carried beside the bytes (pvlink puts it in the frame 
 | 4 | brotli (quality 5) of a column batch, version 1 |
 | 5 | zstd (level 9) of a column batch, version 2 (1.4) |
 | 6 | brotli (quality 5) of a column batch, version 2 (1.4) |
+| 7 | 8 bytes (the dictionary's SHA-256, first 8) then zstd (level 9, with that dictionary) of a column batch, version 2 (1.7) |
 | 64-255 | an application's own codecs (`registerCodec`) |
 
 Peers say what they decode as `"rp1"`…`"rp6"`; `bestCodec` prefers 3, 4, 1, 2 by default (an order the caller may pass); codecs 5 and 6 are used when asked for. Decoders refuse output past `maxBytes`

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { CAPS, FormatError, pack, unpack, unpackTable } from "../src/index.js";
 
 function rng(seed: number) { return () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const DICT = Buffer.from(JSON.stringify({ url: "https://x.test/", title: "a dictionary for the tests" }).repeat(40));
 const CASES = Number(process.env.RECPACK_CASES || 2000);
 
 function gen(r: () => number) {
@@ -29,7 +30,7 @@ test(`${CASES} generated batches come back as the same JSON through every codec`
   const codecs = CAPS.map((c) => Number(c.slice(2)));
   for (let i = 0; i < CASES; i++) {
     const recs = gen(rng(i)), want = JSON.stringify(recs);
-    for (const codec of codecs) assert.equal(JSON.stringify(unpack(pack(recs, { codec }))), want, `case ${i}, codec ${codec}`);
+    for (const codec of codecs) assert.equal(JSON.stringify(unpack(pack(recs, { codec, dictionary: DICT }), { dictionaries: [DICT] })), want, `case ${i}, codec ${codec}`);
   }
 });
 
