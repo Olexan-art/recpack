@@ -3,7 +3,7 @@
   "version": "1.10.0",
   "private": true,
   "type": "module",
-  "description": "Compact, versioned blocks of JSON records: columnar binary layout plus zstd or brotli, decoded byte-exact. No dependencies beyond Node's zlib.",
+  "description": "Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives.",
   "license": "Apache-2.0",
   "author": "Olexan-art",
   "repository": {
@@ -46,7 +46,9 @@
     "SECURITY.md",
     "CHANGELOG.md",
     "LICENSE",
-    "NOTICE"
+    "NOTICE",
+    "AGENTS.md",
+    "llms.txt"
   ],
   "sideEffects": false,
   "engines": {
@@ -64,5 +66,17 @@
     "@types/node": "24.19.2",
     "tsx": "4.20.6",
     "typescript": "7.0.2"
-  }
+  },
+  "keywords": [
+    "json",
+    "columnar",
+    "compression",
+    "zstd",
+    "serialization",
+    "table",
+    "delta",
+    "archive",
+    "fastcdc",
+    "byte-exact"
+  ]
 }

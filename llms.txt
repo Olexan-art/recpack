@@ -1,0 +1,26 @@
+# recpack
+
+> Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives, for Node.js
+> 22.15+ (ESM, Apache-2.0). `pack(records)` -> `{ codec, bytes }`, `unpack` gives back records whose `JSON.stringify`
+> is identical. Tables of millions of rows (`packTable`), nested-object patches (`patch`/`applyPatch`), files in checked,
+> content-defined chunks (`archiveFile`/`extractFile`). Uses only `node:zlib` (zstd, brotli). npm: `recpack`.
+
+Key facts for code generation:
+- `import { pack, unpack, packTable, unpackTable, archiveFile, extractFile, patch, applyPatch, bestCodec, CAPS, FormatError } from "recpack"`.
+- `pack(records: object[], { codec? })` -> `{ codec: number, bytes: Buffer }`; `unpack({ codec, bytes }, { maxBytes?, maxValues? })`.
+- `packTable(cols: Record<string, number[] | string[] | (number|string|boolean|null)[]>, { delta?, ragged?, level?, extra? })` -> `Buffer`;
+  `unpackTable(buf, { columns?, typed?, maxRows?, maxTotalBytes? })` -> `{ rows, cols, extra }`.
+- `archiveFile(src, dest, { cdc?: avgBytes })`; `extractFile(archive, dest, { maxBytes?, overwrite? })`; `archiveInfo(archive)`.
+- Every bad input throws `FormatError`. Async variants exist for every heavy call.
+
+## Docs
+
+- [README](README.md): what it is, benchmarks, when not to use it
+- [AGENTS.md](AGENTS.md): functions, recipes, common mistakes
+- [FORMAT.md](FORMAT.md): the byte layout of every codec, table and archive
+- [SECURITY.md](SECURITY.md): what the decoders defend against
+- [CHANGELOG.md](CHANGELOG.md): changes by version
+
+## Optional
+
+- [hromada](https://github.com/Olexan-art/hromada): the sister library, an encrypted P2P mesh for Node.js

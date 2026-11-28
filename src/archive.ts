@@ -41,6 +41,13 @@ export function cdcCut(buf: Uint8Array, n: number, p: { min: number; avg: number
   for (; i < end; i++) { h = ((h << 1) + GEAR[buf[i]!]!) >>> 0; if ((h & maskL) === 0) return i + 1; }
   return end;
 }
+/** 1.10: an archive whose file would pass `maxBytes` is refused before anything is written. */
+function withinLimit(m: ArchiveManifest, maxBytes?: number): ArchiveManifest {
+  if (maxBytes !== undefined && m.size > maxBytes) throw new FormatError(`the archived file is ${m.size} bytes, more than maxBytes (${maxBytes})`);
+  return m;
+}
+/** 1.10: the average chunk a caller may ask for (4 KB to 16 MB, an integer): outside it the cut points made no sense. */
+export const CDC_MIN_AVG = 4096, CDC_MAX_AVG = 16 * 1024 * 1024;
 const cdcOf = (avg: number) => ({ min: Math.max(1024, avg >> 2), avg, max: Math.min(MAX_ARCHIVE_CHUNK, avg * 4) });
 
 /** A file's type from its name (enough to tell media from text; the archive itself never depends on it). */
@@ -60,6 +67,7 @@ const zstd = (b: Buffer) => zlib.zstdCompressSync(b, { params: { [zlib.constants
 
 /** Packs `src` into the archive `dest`, chunk by chunk (a file of any size: never more than a chunk in memory). */
 export function archiveFile(src: string, dest: string, o: { name?: string; mime?: string; chunk?: number; /** 1.9: content-defined chunks around this average size (instead of fixed ones) */ cdc?: number } = {}): ArchiveManifest {
+  if (o.cdc !== undefined && (!Number.isSafeInteger(o.cdc) || o.cdc < CDC_MIN_AVG || o.cdc > CDC_MAX_AVG)) throw new RangeError(`cdc ${o.cdc}: an average chunk of ${CDC_MIN_AVG} to ${CDC_MAX_AVG} bytes`);
   const cdc = o.cdc ? cdcOf(o.cdc) : null;
   const chunk = cdc ? cdc.max : o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
   if (!Number.isSafeInteger(chunk) || chunk < 1 || chunk > MAX_ARCHIVE_CHUNK) throw new RangeError(`chunk ${chunk}: 1 byte to ${MAX_ARCHIVE_CHUNK}`);
@@ -167,10 +175,11 @@ function checkManifest(m: unknown, manifestAt: number): ArchiveManifest {
  * everything matched, so a damaged chunk (named in the error) leaves nothing behind. An existing `dest` is kept unless
  * `overwrite` is set.
  */
-export function extractFile(file: string, dest: string, o: { overwrite?: boolean } = {}): ArchiveManifest {
+export function extractFile(file: string, dest: string, o: { overwrite?: boolean; /** 1.10: refuse an archive whose file is larger than this many bytes, before anything is written (a hostile archive can name a file far larger than itself: zstd turns a few bytes into a 64 MB chunk) */ maxBytes?: number } = {}): ArchiveManifest {
   if (!o.overwrite && existsSync(dest)) throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
   const part = dest + ".part";
-  const m = archiveInfo(file), fd = openSync(file, "r"), out = openSync(part, "w"), whole = createHash("sha256");
+  const m = withinLimit(archiveInfo(file), o.maxBytes);
+  const fd = openSync(file, "r"), out = openSync(part, "w"), whole = createHash("sha256");
   let ok = false;
   try {
     for (const [i, c] of m.chunks.entries()) {
@@ -248,9 +257,10 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
 }
 
 /** extractFile on fs/promises and zlib's thread pool: the same checks, `.part` then rename. */
-export async function extractFileAsync(file: string, dest: string, o: { overwrite?: boolean } = {}): Promise<ArchiveManifest> {
+export async function extractFileAsync(file: string, dest: string, o: { overwrite?: boolean; /** 1.10: refuse an archive whose file is larger than this many bytes, before anything is written (a hostile archive can name a file far larger than itself: zstd turns a few bytes into a 64 MB chunk) */ maxBytes?: number } = {}): Promise<ArchiveManifest> {
   if (!o.overwrite && existsSync(dest)) throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
-  const m = archiveInfo(file), part = dest + ".part", fin = await open(file, "r"), fout = await open(part, "w"), whole = createHash("sha256");
+  const m = withinLimit(archiveInfo(file), o.maxBytes);
+  const part = dest + ".part", fin = await open(file, "r"), fout = await open(part, "w"), whole = createHash("sha256");
   let ok = false;
   const readAt = async (len: number, at: number) => { const b = Buffer.alloc(len); let got = 0; while (got < len) { const { bytesRead } = await fin.read(b, got, len - got, at + got); if (!bytesRead) throw new FormatError("archive is shorter than its manifest says"); got += bytesRead; } return b; };
   try {

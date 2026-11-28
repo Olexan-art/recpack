@@ -1,5 +1,8 @@
 # Security
 
+**recpack has had no external security audit.** The last internal review is in hromada's repository
+(`docs/AUDIT-5.0.md`, findings R1 and R2).
+
 ## What recpack defends against
 
 Blocks, tables and archives may come from another computer or from a damaged disk. The decoders are built for that:
@@ -13,6 +16,8 @@ Blocks, tables and archives may come from another computer or from a damaged dis
 | Keys such as `__proto__` | Set as own properties, never a prototype change |
 | An archive manifest with sizes, offsets or counts that do not fit | Refused before anything is allocated or read |
 | A damaged archive chunk | Named in the error; nothing is left at the destination (`.part`, then rename) |
+| An archive that expands far past its own size (zstd turns zeros into almost nothing) | Refused before anything is written when you pass `extractFile(..., { maxBytes })` (1.10). **The default is no limit**: pass it for archives from others |
+| An archive with any bytes changed | The exact file back or a `FormatError` (`test/audit110.test.ts`: 400 mutated archives) |
 
 `test/property.test.ts` packs generated records through every codec and feeds mutated and random bytes to every
 decoder; `test/p0.test.ts` holds a test for each fixed weakness.

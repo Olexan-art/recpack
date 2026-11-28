@@ -5,9 +5,17 @@ is read by every later version.
 
 ## 1.10.0 - unreleased
 
-- The package is `recpack` (unscoped). No code or format changes: every block, table and archive reads and writes as in
-  1.9.0, and the golden vectors are unchanged.
+- The package is `recpack` (unscoped). No format changes: every block, table and archive reads and writes as in 1.9.0,
+  and the golden vectors are unchanged.
+- `extractFile` / `extractFileAsync(file, dest, { maxBytes })`: an archive whose file is larger is refused before anything
+  is written (a few KB of archive can name gigabytes of zeros). The default stays unlimited; pass it for archives from
+  others. (Security review, finding R1.)
+- `archiveFile({ cdc })` takes an average chunk of 4 KB to 16 MB, an integer (`CDC_MIN_AVG`, `CDC_MAX_AVG`); anything
+  else is a `RangeError` (it made degenerate chunk lists). (R2.)
+- `test/audit110.test.ts`: the two above, and 400 mutated archives that give the exact file back or a `FormatError`.
+- `bench/records.ts`: bytes and speed of every codec on the 200 real pages in `test/fixtures`.
 - recpack grew out of the GLLmolfar app; the README, FORMAT.md, SECURITY.md and source comments no longer refer to it.
+- `llms.txt`, `AGENTS.md`; a publish workflow (started by hand only).
 
 ## 1.9.0 - 2026-11-28
 
