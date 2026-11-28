@@ -340,15 +340,18 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
       chunks.push({ at: pos, len: data.length, raw: j.raw.length, codec, sha256: createHash("sha256").update(j.raw).digest("hex") });
       pos += 5 + data.length;
     };
-    let step = 0;
+    let step = 0, carry: Buffer = Buffer.alloc(0);
     for (let off = 0; off < size; off += step) {
       const want = Math.min(chunk, size - off), buf = Buffer.allocUnsafe(want);
-      let n = 0; while (n < want) { const { bytesRead } = await fin.read(buf, n, want - n, off + n); if (!bytesRead) break; n += bytesRead; }
+      // 1.12: what the last read took past its cut is kept and only the rest is read (each byte is read once; with cdc
+      // every chunk read up to the largest chunk again, about four times the file for an average a quarter of the largest)
+      let n = carry.copy(buf, 0); while (n < want) { const { bytesRead } = await fin.read(buf, n, want - n, off + n); if (!bytesRead) break; n += bytesRead; }
       if (n !== want) throw new FormatError("the file changed while it was archived");
       if (cdc) n = cdcCut(buf, n, cdc);
       step = n;
-      // a chunk of its own (the rest of the read is read again for the next one; with cdc the reads overlap)
+      // a chunk of its own (the pipeline holds it while the next ones are read)
       const raw = n === want ? buf : Buffer.from(buf.subarray(0, n));
+      carry = n === want ? Buffer.alloc(0) : buf.subarray(n);
       whole.update(raw);
       const sample = storedRun >= 3 && n > 64 * 1024;
       const out = (async (): Promise<{ data: Buffer; codec: 0 | 1 }> => {

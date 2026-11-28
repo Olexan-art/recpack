@@ -23,7 +23,7 @@ export const MAX_BLOCK_BYTES = 64 * 1024 * 1024;
 export const MAX_BLOCK_VALUES = 20_000_000;
 
 export interface Packed { codec: number; bytes: Buffer }
-export interface PackOptions { codec?: number; profile?: Profile; table?: string[]; /** 1.6: the records are plain JSON already (see encodeColumns) */ normalized?: boolean; /** 1.7: codec 7's dictionary (see makeDictionary) */ dictionary?: Buffer }
+export interface PackOptions { codec?: number; profile?: Profile; table?: string[]; /** 1.6: the records are plain JSON already (see encodeColumns) */ normalized?: boolean; /** 1.7: codec 7's dictionary (see makeDictionary) */ dictionary?: Buffer; /** 1.12: the compression level - zstd 1-19 for codecs 1, 3, 5, 7 (9 by default), brotli quality 0-11 for 2, 4, 6 (5 by default). Lower is faster and larger; unpacking is the same */ level?: number }
 export interface UnpackOptions { table?: string[]; maxBytes?: number; maxValues?: number; profiles?: readonly Profile[]; /** 1.7: dictionaries codec 7 blocks may name (besides those registered) */ dictionaries?: readonly Buffer[] }
 
 /**
@@ -42,14 +42,21 @@ export interface Codec {
   compressAsync?(raw: Buffer, o?: PackOptions): Promise<Buffer>;
   decompressAsync?(bytes: Buffer, maxBytes: number, o?: UnpackOptions): Promise<Buffer>;
 }
-const zstdP = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 9 } };
-const brotliP = (n: number) => ({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: n } });
+/** 1.12: the level asked for, checked: a whole number within the compressor's range. */
+function levelOf(o: PackOptions | undefined, min: number, max: number, def: number): number {
+  const l = o?.level;
+  if (l === undefined) return def;
+  if (!Number.isSafeInteger(l) || l < min || l > max) throw new RangeError(`level ${l}: ${min} to ${max} for this codec`);
+  return l;
+}
+const zstdP = (o?: PackOptions) => ({ params: { [zlib.constants.ZSTD_c_compressionLevel]: levelOf(o, 1, 19, 9) } });
+const brotliP = (n: number, o?: PackOptions) => ({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: levelOf(o, 0, 11, 5), [zlib.constants.BROTLI_PARAM_SIZE_HINT]: n } });
 const zstdAsync = HAS_ZSTD ? promisify(zlib.zstdCompress) : null, unzstdAsync = HAS_ZSTD ? promisify(zlib.zstdDecompress) : null;
 const brAsync = promisify(zlib.brotliCompress), unbrAsync = promisify(zlib.brotliDecompress);
-const Z = { available: HAS_ZSTD, compress: (b: Buffer) => zlib.zstdCompressSync(b, zstdP), decompress: (b: Buffer, max: number) => zlib.zstdDecompressSync(b, { maxOutputLength: max }),
-  compressAsync: (b: Buffer) => zstdAsync!(b, zstdP) as Promise<Buffer>, decompressAsync: (b: Buffer, max: number) => unzstdAsync!(b, { maxOutputLength: max }) as Promise<Buffer> };
-const BR = { available: true, compress: (b: Buffer) => zlib.brotliCompressSync(b, brotliP(b.length)), decompress: (b: Buffer, max: number) => zlib.brotliDecompressSync(b, { maxOutputLength: max }),
-  compressAsync: (b: Buffer) => brAsync(b, brotliP(b.length)) as Promise<Buffer>, decompressAsync: (b: Buffer, max: number) => unbrAsync(b, { maxOutputLength: max }) as Promise<Buffer> };
+const Z = { available: HAS_ZSTD, compress: (b: Buffer, o?: PackOptions) => zlib.zstdCompressSync(b, zstdP(o)), decompress: (b: Buffer, max: number) => zlib.zstdDecompressSync(b, { maxOutputLength: max }),
+  compressAsync: (b: Buffer, o?: PackOptions) => zstdAsync!(b, zstdP(o)) as Promise<Buffer>, decompressAsync: (b: Buffer, max: number) => unzstdAsync!(b, { maxOutputLength: max }) as Promise<Buffer> };
+const BR = { available: true, compress: (b: Buffer, o?: PackOptions) => zlib.brotliCompressSync(b, brotliP(b.length, o)), decompress: (b: Buffer, max: number) => zlib.brotliDecompressSync(b, { maxOutputLength: max }),
+  compressAsync: (b: Buffer, o?: PackOptions) => brAsync(b, brotliP(b.length, o)) as Promise<Buffer>, decompressAsync: (b: Buffer, max: number) => unbrAsync(b, { maxOutputLength: max }) as Promise<Buffer> };
 /**
  * 1.10.4: JSON lines are measured on their bytes before anything is parsed: the values they would make (records, and
  * every array, object and comma-separated item in them) against `maxValues`, and nesting against 64 levels - the limits
@@ -96,7 +103,7 @@ const ZD = {
   available: HAS_ZSTD,
   compress: (raw: Buffer, o?: PackOptions) => {
     if (!o?.dictionary) throw new FormatError("codec 7 needs a dictionary");
-    return Buffer.concat([Buffer.from(dictionaryId(o.dictionary), "hex"), zlib.zstdCompressSync(raw, { ...zstdP, dictionary: o.dictionary } as zlib.ZstdOptions)]);
+    return Buffer.concat([Buffer.from(dictionaryId(o.dictionary), "hex"), zlib.zstdCompressSync(raw, { ...zstdP(o), dictionary: o.dictionary } as zlib.ZstdOptions)]);
   },
   decompress: (bytes: Buffer, max: number, o?: UnpackOptions) => {
     if (bytes.length < 8) throw new FormatError("codec 7: short block");
@@ -108,7 +115,7 @@ const ZD = {
   // 1.7.1: codec 7 on the thread pool too
   compressAsync: async (raw: Buffer, o?: PackOptions) => {
     if (!o?.dictionary) throw new FormatError("codec 7 needs a dictionary");
-    return Buffer.concat([Buffer.from(dictionaryId(o.dictionary), "hex"), (await zstdAsync!(raw, { ...zstdP, dictionary: o.dictionary } as zlib.ZstdOptions)) as Buffer]);
+    return Buffer.concat([Buffer.from(dictionaryId(o.dictionary), "hex"), (await zstdAsync!(raw, { ...zstdP(o), dictionary: o.dictionary } as zlib.ZstdOptions)) as Buffer]);
   },
   decompressAsync: async (bytes: Buffer, max: number, o?: UnpackOptions) => {
     if (bytes.length < 8) throw new FormatError("codec 7: short block");

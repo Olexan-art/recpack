@@ -95,6 +95,45 @@ export function tableHash(table: readonly string[], len = table.length): Buffer 
   return h;
 }
 const TABLE_HASHES = new WeakMap<readonly string[], Map<number, Buffer>>();
+/** 1.12: a frozen table's string -> index map, made once (it was made for every batch: 100k strings, some 18 ms each). */
+const TABLE_MAPS = new WeakMap<readonly string[], Map<string, number>>();
+function tableMapOf(table: readonly string[]): Map<string, number> {
+  const hit = TABLE_MAPS.get(table);
+  if (hit) return hit;
+  const m = new Map(table.map((s, i) => [s, i]));
+  if (Object.isFrozen(table)) TABLE_MAPS.set(table, m); // read only by the encoder; a table that can change is mapped every time
+  return m;
+}
+const OBJECT_PROTO = Object.prototype;
+/**
+ * 1.12: true when JSON.parse(JSON.stringify(v)) would give back the same values: plain objects and arrays, finite numbers
+ * (not -0), strings, booleans, null; no undefined, function or symbol value, no hole, no toJSON, no Date, Map or class
+ * instance. Past the nesting limit it says false and the copy decides (a cycle throws there, deep values are refused).
+ */
+function jsonExact(v: unknown, d: number): boolean {
+  switch (typeof v) {
+    case "string": case "boolean": return true;
+    case "number": return Number.isFinite(v) && !Object.is(v, -0);
+    case "object": {
+      if (v === null) return true;
+      if (d > MAX_DEPTH) return false;
+      if (Array.isArray(v)) {
+        if (Object.getPrototypeOf(v) !== Array.prototype || typeof (v as { toJSON?: unknown }).toJSON === "function") return false;
+        for (let i = 0; i < v.length; i++) { if (!(i in v) || !jsonExact(v[i], d + 1)) return false; }
+        return true;
+      }
+      const p = Object.getPrototypeOf(v);
+      if ((p !== OBJECT_PROTO && p !== null) || typeof (v as { toJSON?: unknown }).toJSON === "function") return false;
+      for (const k in v) {
+        if (!Object.hasOwn(v, k)) return false; // an enumerable inherited key: JSON.stringify would skip it, the encoder may not
+        const x = (v as Record<string, unknown>)[k];
+        if (x === undefined || typeof x === "function" || typeof x === "symbol" || !jsonExact(x, d + 1)) return false;
+      }
+      return true;
+    }
+    default: return false; // undefined, function, symbol, bigint (the copy throws for a bigint, as before)
+  }
+}
 /** 1.4: profiles a decoder knows: the library's (0-63) and an application's own (64 and up). */
 export function profilesWith(extra: readonly Profile[] = []): Record<number, Profile> {
   const all: Record<number, Profile> = { ...PROFILES };
@@ -328,13 +367,15 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
  */
 export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[]; version?: 1 | 2; /** 1.6: the records are already plain JSON (parsed from JSON, no undefined, NaN, Date or class): the copy that makes them so is skipped */ normalized?: boolean } = {}): Buffer {
   // the JSON form is what comes back: undefined, NaN, Dates (unless the caller says the records are JSON already)
-  const recs = (opts.normalized ? records : JSON.parse(JSON.stringify(records))) as Json[];
+  // 1.12: no copy when the records are JSON already (most are: parsed from JSON, or built of plain values) - the copy was
+  // most of encodeColumns' time; one pass without allocating tells (see jsonExact)
+  const recs = (opts.normalized || jsonExact(records, 0) ? records : JSON.parse(JSON.stringify(records))) as Json[];
   // 1.11: the depth of what is packed - after toJSON, which could return 65 levels from an object of one
   checkDepth(recs);
   if (!recs.every(isPlain)) throw new TypeError("records must be objects");
   if ((recs as Obj[]).some((o) => Object.keys(o).some((k) => LONE_SURROGATE.test(k)))) throw new LoneKeyError("a record key holds a lone surrogate");
   const table = opts.table ?? [], profile = opts.profile ?? GENERIC;
-  const ctx: Ctx = { table, tableMap: new Map(table.map((s, i) => [s, i])), local: new Map(), localList: [], profile, depth: 0 };
+  const ctx: Ctx = { table, tableMap: tableMapOf(table), local: new Map(), localList: [], profile, depth: 0 };
   const body = new Writer(); encObj(body, recs as Obj[], "", null, ctx);
   const w = new Writer();
   const version = opts.version ?? 1;

@@ -3,6 +3,22 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.12.0 - unreleased
+
+Speed, the same bytes. Measured on the 200 real pages in test/fixtures (Node 22, Windows, best of several runs):
+
+- **`encodeColumns` no longer copies records that are JSON already.** The `JSON.parse(JSON.stringify(...))` copy was 95%
+  of its own time in a CPU profile. One pass that allocates nothing tells whether the copy would change anything (`-0`,
+  `NaN`, `undefined`, holes, `toJSON`, `Date`, class instances...); only then is it made. 200 pages in 4 batches: 40 ms
+  -> 13 ms. The bytes are the same as before (a test compares them on the pages and on every case the copy changes).
+- **A frozen string table's map is made once** (`Object.freeze(table)`, as its hash since 1.10.5): a batch of 20
+  records with a table of 100 000 URLs, 17.9 ms -> 0.04 ms.
+- **`archiveFileAsync` with content-defined chunks reads each byte once** (it read every chunk up to the largest chunk
+  again: about 3.5 times the file). The same cuts and hashes as `archiveFile`. On a file in the system's cache the time
+  is the same (compression decides it); on a cold disk or a network share it reads a third.
+- **`pack(records, { level })`**: zstd 1-19 for codecs 1, 3, 5, 7 (9 stays the default), brotli 0-11 for 2, 4, 6 (5).
+  Codec 5 on the pages: level 1 packs about twice as fast for 8.6% more bytes. Unpacking is unchanged.
+
 ## 1.11.1 - 2026-11-29
 
 - **A short write no longer publishes a short file.** `extractFileAsync` wrote each chunk once and ignored how many bytes
