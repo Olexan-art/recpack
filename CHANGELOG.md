@@ -3,7 +3,7 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
-## 1.10.0 - unreleased
+## 1.10.0 - unreleased (the first public release)
 
 - The package is `recpack` (unscoped). No format changes: every block, table and archive reads and writes as in 1.9.0,
   and the golden vectors are unchanged.
@@ -20,7 +20,12 @@ is read by every later version.
 - recpack grew out of the GLLmolfar app; the README, FORMAT.md, SECURITY.md and source comments no longer refer to it.
 - `llms.txt`, `AGENTS.md`; a publish workflow (started by hand only).
 
-## 1.9.0 - 2026-11-28
+## Pre-public history
+
+Before the first public release the library lived inside the GLLmolfar app, and its versions were internal
+milestones of that work (most of them in one long stretch), so they carry no dates here.
+
+### 1.9.0
 
 - Content-defined chunks (FastCDC): `archiveFile(src, dest, { cdc: avg })` cuts where the bytes say (a rolling gear hash
   meets a mask; chunks between avg/4 and avg*4), so an edit changes the chunks around it only. One byte added at the
@@ -28,7 +33,7 @@ is read by every later version.
   before 1.9 refuses such an archive. `cdcCut` is exported. (`archiveFileAsync` keeps fixed chunks for now.)
 - `unpackTable(buf, { typed: true })`: number columns without nulls come back as `Float64Array`.
 
-## 1.8.0 - 2026-11-28
+### 1.8.0
 
 - Tables: boolean columns (a bit a row), and nulls in any column (a bit a row says which rows hold a value; the column
   below holds only those). New column kind `bool` and flag `nulls`: a reader before 1.8 refuses such a column; tables
@@ -39,7 +44,7 @@ is read by every later version.
   lands; a build without zstd still imports the package; a deep patch keeps a `__proto__` key and `applyPatch` checks an
   array's bounds; an unknown dictionary is reported as such (not wrapped twice); codec 7 also works in packAsync/unpackAsync.
 
-## 1.7.0 - 2026-11-28
+### 1.7.0
 
 - Codec 7: columns v2 with zstd and a dictionary. The block names its dictionary by hash (8 bytes), so a reader without it
   gets a clear `FormatError`. `makeDictionary(samples)` builds one from sample records (raw content: Node has no trainer);
@@ -49,7 +54,7 @@ is read by every later version.
   both ends plus its new middle (`a`), two levels down, when that is smaller. 100 real pages with one header changed and
   one link added: 9 KB of patches instead of 95 KB. Opt-in: an older `applyPatch` does not know `n` and `a`.
 
-## 1.6.0 - 2026-11-28
+### 1.6.0
 
 - `encodeColumns` / `pack` take `normalized: true` for records that are plain JSON already (parsed from JSON): the copy
   through JSON is skipped - 200 real pages encode in 8 ms instead of 19, the same bytes. `digests` no longer copies the
@@ -61,7 +66,7 @@ is read by every later version.
 - From the second review: a build without zstd no longer calls it for the media sample; front-coding prefixes count
   against the batch's value budget.
 
-## 1.5.0 - 2026-11-28
+### 1.5.0
 
 From an outside review, each finding with a test (`test/review.test.ts`):
 
@@ -73,12 +78,12 @@ From an outside review, each finding with a test (`test/review.test.ts`):
 - `archiveFile`: written to `.part` and renamed; a chunk size outside 1 byte - 64 MiB refused; a file that changes while
   it is read is an error; after three chunks that did not shrink, a 64 KB sample decides whether zstd is tried at all.
 
-## 1.4.1 - 2026-11-28
+### 1.4.1
 
 - `noUncheckedIndexedAccess` on for the sources: every index read in the hot loops is bounded by its array and asserted;
   nothing that runs changed. Tests keep it off (`tsconfig.test.json`); `npm run typecheck` checks both.
 
-## 1.4.0 - 2026-11-28
+### 1.4.0
 
 - A registry of codecs (`Codec`, `registerCodec`): a new format is a new row; ids 1-63 the library's, 64-255 an
   application's. `bestCodec(theirs, prefer)` takes an order.
@@ -89,7 +94,7 @@ From an outside review, each finding with a test (`test/review.test.ts`):
 - `packAsync`, `unpackAsync`: compression and decompression on zlib's thread pool.
 - Golden vectors for version 2 and codecs 5 and 6, added beside the 1.3.0 ones.
 
-## 1.3.1 - 2026-11-28
+### 1.3.1
 
 - Golden vectors (`test/vectors`): column batches and tables written byte for byte as stored, blocks of every codec and an
   archive of 1.3.0 read back. A red vector test is a format change, never a reason to regenerate.
@@ -97,7 +102,7 @@ From an outside review, each finding with a test (`test/review.test.ts`):
   the research sample run every time (columns + zstd x14.6 on them).
 - Biome lint (`npm run lint`), clean; `TableOptions.delta` takes a readonly list.
 
-## 1.3.0 - 2026-11-28
+### 1.3.0
 
 - Builds to `dist/` (ESM, type declarations, source maps); `exports` with subpaths: `recpack`, `recpack/columns`,
   `recpack/delta` (experimental), `recpack/archive`, `recpack/table`, `recpack/internal` (no guarantees).
@@ -105,11 +110,11 @@ From an outside review, each finding with a test (`test/review.test.ts`):
 - FORMAT.md (every byte), SECURITY.md (what the decoders guarantee and what they do not).
 - Strict TypeScript; `noUncheckedIndexedAccess` came in 1.4.1.
 
-## 1.2.2 - 2026-11-28
+### 1.2.2
 
 - A type cast (no change in behaviour).
 
-## 1.2.1 - 2026-11-28
+### 1.2.1
 
 - The data-loss fixes: surrogate pairs kept by front-coding; integers and ISO time steps past 2^52; lone surrogates in
   strings and keys; a record with no keys and a record with the key "" were one shape.
@@ -118,14 +123,14 @@ From an outside review, each finding with a test (`test/review.test.ts`):
   file kept unless `overwrite`.
 - Generated round-trip and fuzz tests.
 
-## 1.2.0 - 2026-11-28
+### 1.2.0
 
 - Tables of columns: `packTable`, `unpackTable`, `orderBy`, `reorder`.
 
-## 1.1.0 - 2026-11-28
+### 1.1.0
 
 - Archives of files of any kind: `archiveFile`, `extractFile`, `archiveInfo`.
 
-## 1.0.0 - 2026-11-28
+### 1.0.0
 
 - Blocks (codecs 1-4), columns, profiles, shared string tables, delta.
