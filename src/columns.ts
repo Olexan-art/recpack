@@ -287,8 +287,9 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
  * Records to the columnar batch. `table` is a string table both sides already hold (a crawl's addresses, say); a batch
  * refers into it and carries only the strings it adds. Empty: the batch stands alone.
  */
-export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[]; version?: 1 | 2 } = {}): Buffer {
-  const recs = JSON.parse(JSON.stringify(records)) as Json[]; // the JSON form is what comes back: undefined, NaN, Dates
+export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[]; version?: 1 | 2; /** 1.6: the records are already plain JSON (parsed from JSON, no undefined, NaN, Date or class): the copy that makes them so is skipped */ normalized?: boolean } = {}): Buffer {
+  // the JSON form is what comes back: undefined, NaN, Dates (unless the caller says the records are JSON already)
+  const recs = (opts.normalized ? records : JSON.parse(JSON.stringify(records))) as Json[];
   if (!recs.every(isPlain)) throw new TypeError("records must be objects");
   if ((recs as Obj[]).some((o) => Object.keys(o).some((k) => LONE_SURROGATE.test(k)))) throw new LoneKeyError("a record key holds a lone surrogate");
   const table = opts.table ?? [], profile = opts.profile ?? GENERIC;
@@ -301,8 +302,7 @@ export function encodeColumns(records: unknown[], opts: { profile?: Profile; tab
   w.vu(ctx.localList.length);
   let prev = "";
   for (const s of ctx.localList) { let p = 0; const m = Math.min(prev.length, s.length, 255); while (p < m && prev.charCodeAt(p) === s.charCodeAt(p)) p++; if (p > 0 && (s.charCodeAt(p - 1) & 0xfc00) === 0xd800) p--; w.vu(p); w.str(s.slice(p)); prev = s; }
-  w.raw(body.out());
-  return w.out();
+  return Buffer.concat([w.view(), body.view()]); // 1.6: one copy (it was three)
 }
 
 /** The strings a batch added to the table (to extend a shared table once the other side has the batch). */
@@ -332,7 +332,7 @@ function decode(buf: Buffer, opts: DecodeColumnsOptions): { records: unknown[]; 
   const table = tableLen < full.length ? full.slice(0, tableLen) : full;
   const localList: string[] = []; let prev = "";
   // a prefix is at most 255 (every encoder since 1.0 writes so): a batch cannot grow a string by more than that a step
-  for (let i = 0; i < nl; i++) { const p = r.vu(); if (p > prev.length || p > 255) throw new FormatError("bad prefix"); prev = prev.slice(0, p) + r.str(); localList.push(prev); }
+  for (let i = 0; i < nl; i++) { const p = r.vu(); if (p > prev.length || p > 255) throw new FormatError("bad prefix"); r.spend(p); /* 1.6: shared prefixes count against the batch's budget too */ prev = prev.slice(0, p) + r.str(); localList.push(prev); }
   const ctx: Ctx = { table, tableMap: new Map(), local: new Map(), localList, profile, depth: 0 };
   const records = decObj(r, n, "", null, ctx);
   if (r.left) throw new FormatError("trailing bytes");

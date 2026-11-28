@@ -22,6 +22,8 @@ export class Writer {
     this.n += nb;
   }
   out(): Buffer { return Buffer.from(this.b.subarray(0, this.n)); }
+  /** 1.6: the bytes written so far, not copied (valid until the next write). */
+  view(): Buffer { return this.b.subarray(0, this.n); }
 }
 
 export class FormatError extends Error {}

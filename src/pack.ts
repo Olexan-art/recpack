@@ -21,7 +21,7 @@ export const MAX_BLOCK_BYTES = 64 * 1024 * 1024;
 export const MAX_BLOCK_VALUES = 20_000_000;
 
 export interface Packed { codec: number; bytes: Buffer }
-export interface PackOptions { codec?: number; profile?: Profile; table?: string[] }
+export interface PackOptions { codec?: number; profile?: Profile; table?: string[]; /** 1.6: the records are plain JSON already (see encodeColumns) */ normalized?: boolean }
 export interface UnpackOptions { table?: string[]; maxBytes?: number; maxValues?: number; profiles?: readonly Profile[] }
 
 /**
@@ -51,7 +51,7 @@ const BR = { available: true, compress: (b: Buffer) => zlib.brotliCompressSync(b
 const lines = { encode: (records: unknown[]) => Buffer.from(records.map((r) => JSON.stringify(r)).join("\n"), "utf8"),
   decode: (raw: Buffer) => { const s = raw.toString("utf8"); try { return s ? s.split("\n").map((l) => JSON.parse(l)) : []; } catch { throw new FormatError("bad JSON lines"); } } };
 const cols = (version: 1 | 2) => ({
-  encode: (records: unknown[], o: PackOptions) => encodeColumns(records, { profile: o.profile ?? PAGE, table: o.table, version }),
+  encode: (records: unknown[], o: PackOptions) => encodeColumns(records, { profile: o.profile ?? PAGE, table: o.table, version, normalized: o.normalized }),
   decode: (raw: Buffer, o: UnpackOptions) => decodeColumns(raw, { table: o.table, maxValues: o.maxValues ?? MAX_BLOCK_VALUES, profiles: o.profiles }).records,
 });
 const REGISTRY = new Map<number, Codec>();

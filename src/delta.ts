@@ -67,8 +67,14 @@ const groupOf = (k: string): number => {
  * headers) are left out of the groups and always sent.
  */
 export function digests(rec: object, volatile: readonly string[] = []): string {
-  const r = JSON.parse(JSON.stringify(rec)) as Obj, h = Array.from({ length: GROUPS }, () => createHash("sha256"));
-  for (const k of Object.keys(r).sort()) if (!volatile.includes(k)) h[groupOf(k)]!.update(k + "\u0000" + JSON.stringify(r[k]) + "\u0000");
+  // 1.6: each value's JSON is what a copy through JSON would give, without the copy (a key whose value JSON leaves out -
+  // undefined, a function - is left out here too)
+  const r = rec as Record<string, unknown>, h = Array.from({ length: GROUPS }, () => createHash("sha256"));
+  for (const k of Object.keys(r).sort()) {
+    if (volatile.includes(k)) continue;
+    const j = JSON.stringify(r[k]); if (j === undefined) continue;
+    h[groupOf(k)]!.update(k + "\u0000" + j + "\u0000");
+  }
   return Buffer.concat(h.map((x) => x.digest().subarray(0, 4))).toString("base64");
 }
 

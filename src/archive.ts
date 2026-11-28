@@ -9,7 +9,9 @@
 // Every chunk and the whole file carry SHA-256, so a damaged archive says which chunk is damaged instead of handing
 // out a broken file. The manifest is at the end so an archive is written in one pass, chunk after chunk.
 import { closeSync, existsSync, openSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { open, rename, rm } from "node:fs/promises";
 import { basename } from "node:path";
+import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import * as zlib from "node:zlib";
 import { FormatError } from "./bytes.js";
@@ -59,7 +61,7 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
       let data: Buffer = raw, codec: 0 | 1 = 0;
       // 1.5: after three chunks in a row that did not shrink (video, audio, images), a 64 KB sample decides whether the
       // whole chunk is worth a try: a film no longer costs zstd on every megabyte only to be stored as it was
-      const worth = storedRun < 3 || n <= 64 * 1024 || zstd(raw.subarray(0, 64 * 1024)).length < 64 * 1024 * 0.95;
+      const worth = HAS_ZSTD && (storedRun < 3 || n <= 64 * 1024 || zstd(raw.subarray(0, 64 * 1024)).length < 64 * 1024 * 0.95);
       if (HAS_ZSTD && worth) { const z = zstd(raw); if (z.length < n * 0.95) { data = z; codec = 1; } }
       storedRun = codec ? 0 : storedRun + 1;
       const head = Buffer.alloc(5); head.writeUInt32LE(data.length + 1, 0); head[4] = codec;
@@ -163,5 +165,72 @@ export function extractFile(file: string, dest: string, o: { overwrite?: boolean
     if (!ok) rmSync(part, { force: true });
   }
   renameSync(part, dest);
+  return m;
+}
+
+// ---------- 1.6: the same archives, without stopping the event loop ----------
+const zstdAsync = promisify(zlib.zstdCompress), unzstdAsync = promisify(zlib.zstdDecompress);
+const zstd3 = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } };
+
+/** archiveFile on fs/promises and zlib's thread pool: the same file in it (async zstd frames omit the content size, so the bytes may differ). */
+export async function archiveFileAsync(src: string, dest: string, o: { name?: string; mime?: string; chunk?: number } = {}): Promise<ArchiveManifest> {
+  const chunk = o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
+  if (!Number.isSafeInteger(chunk) || chunk < 1 || chunk > MAX_ARCHIVE_CHUNK) throw new RangeError(`chunk ${chunk}: 1 byte to ${MAX_ARCHIVE_CHUNK}`);
+  const fin = await open(src, "r"), part = dest + ".part", fout = await open(part, "w");
+  let ok = false, storedRun = 0;
+  try {
+    const size = (await fin.stat()).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
+    await fout.write(MAGIC); let pos = MAGIC.length;
+    const buf = Buffer.alloc(chunk);
+    for (let off = 0; off < size; off += chunk) {
+      const want = Math.min(chunk, size - off);
+      let n = 0; while (n < want) { const { bytesRead } = await fin.read(buf, n, want - n, off + n); if (!bytesRead) break; n += bytesRead; }
+      if (n !== want) throw new FormatError("the file changed while it was archived");
+      const raw = buf.subarray(0, n);
+      whole.update(raw);
+      let data: Buffer = raw, codec: 0 | 1 = 0;
+      const worth = HAS_ZSTD && (storedRun < 3 || n <= 64 * 1024 || ((await zstdAsync(raw.subarray(0, 64 * 1024), zstd3)) as Buffer).length < 64 * 1024 * 0.95);
+      if (worth) { const z = (await zstdAsync(raw, zstd3)) as Buffer; if (z.length < n * 0.95) { data = z; codec = 1; } }
+      storedRun = codec ? 0 : storedRun + 1;
+      const head = Buffer.alloc(5); head.writeUInt32LE(data.length + 1, 0); head[4] = codec;
+      await fout.write(head); await fout.write(data);
+      chunks.push({ at: pos, len: data.length, raw: n, codec, sha256: createHash("sha256").update(raw).digest("hex") });
+      pos += 5 + data.length;
+    }
+    const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks };
+    const mj = Buffer.from(JSON.stringify(man)), tail = Buffer.alloc(4); tail.writeUInt32LE(mj.length, 0);
+    await fout.write(Buffer.concat([mj, tail, MAGIC]));
+    ok = true;
+    await fin.close(); await fout.close();
+    await rename(part, dest);
+    return man;
+  } finally {
+    if (!ok) { await fin.close().catch(() => {}); await fout.close().catch(() => {}); await rm(part, { force: true }); }
+  }
+}
+
+/** extractFile on fs/promises and zlib's thread pool: the same checks, `.part` then rename. */
+export async function extractFileAsync(file: string, dest: string, o: { overwrite?: boolean } = {}): Promise<ArchiveManifest> {
+  if (!o.overwrite && existsSync(dest)) throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
+  const m = archiveInfo(file), part = dest + ".part", fin = await open(file, "r"), fout = await open(part, "w"), whole = createHash("sha256");
+  let ok = false;
+  const readAt = async (len: number, at: number) => { const b = Buffer.alloc(len); let got = 0; while (got < len) { const { bytesRead } = await fin.read(b, got, len - got, at + got); if (!bytesRead) throw new FormatError("archive is shorter than its manifest says"); got += bytesRead; } return b; };
+  try {
+    for (const [i, c] of m.chunks.entries()) {
+      const head = await readAt(5, c.at);
+      if (head.readUInt32LE(0) !== c.len + 1 || head[4] !== c.codec) throw new FormatError(`chunk ${i}: bad header`);
+      const data = await readAt(c.len, c.at + 5);
+      let raw: Buffer;
+      try { raw = c.codec === 1 ? ((await unzstdAsync(data, { maxOutputLength: m.chunk + 1024 })) as Buffer) : data; } catch { throw new FormatError(`chunk ${i}: not decompressible`); }
+      if (raw.length !== c.raw || createHash("sha256").update(raw).digest("hex") !== c.sha256) throw new FormatError(`chunk ${i}: damaged`);
+      whole.update(raw); await fout.write(raw);
+    }
+    if (whole.digest("hex") !== m.sha256) throw new FormatError("the file does not match its checksum");
+    ok = true;
+  } finally {
+    await fin.close().catch(() => {}); await fout.close().catch(() => {});
+    if (!ok) await rm(part, { force: true });
+  }
+  await rename(part, dest);
   return m;
 }

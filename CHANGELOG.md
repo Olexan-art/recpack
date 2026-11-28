@@ -3,6 +3,18 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.6.0 - 2026-11-28
+
+- `encodeColumns` / `pack` take `normalized: true` for records that are plain JSON already (parsed from JSON): the copy
+  through JSON is skipped - 200 real pages encode in 8 ms instead of 19, the same bytes. `digests` no longer copies the
+  record; `patchByDigests` copies it once (it was twice). `encodeColumns` copies its output once (it was three times).
+- Tables: `unpackTable(buf, { columns })` inflates and decodes only the columns asked for; `maxTotalBytes` (2 GiB) is a
+  budget over all columns together. `packTableAsync` / `unpackTableAsync` compress and inflate the columns in parallel on
+  zlib's thread pool (the same columns; an async zstd frame omits the content size, so the bytes may differ by a few).
+- Archives: `archiveFileAsync` / `extractFileAsync` on fs/promises and the thread pool, the same checks and `.part`.
+- From the second review: a build without zstd no longer calls it for the media sample; front-coding prefixes count
+  against the batch's value budget.
+
 ## 1.5.0 - 2026-11-28
 
 From an outside review, each finding with a test (`test/review.test.ts`):
