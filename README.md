@@ -23,7 +23,24 @@ A block is `codec number + bytes`. A number is never reused; a reader that meets
 | 3 | columns + zstd 9 | 0.64 KB/page, x15 |
 | 4 | columns + brotli 5 | — |
 
-## Files
+## Tables
+
+`packTable(columns, { delta, ragged, level, extra })` keeps millions of rows of numbers and strings, one zstd frame per
+column, and `unpackTable` gives them back exactly. Each column takes the narrowest kind its values allow, checked value by
+value: integers as zigzag varints (optionally as differences from the row before), decimals as scaled integers, anything
+else as doubles; strings with a dictionary when they repeat. A value or difference past 2^52 is never squeezed into an
+integer, and a string with a lone surrogate is kept as its JSON text, so nothing is rounded or replaced. `ragged` lets a
+row table carry its list of names and its daily totals in the same file. `orderBy` sorts rows by integer keys natively.
+
+Measured on GLLmolfar's search watch files (rows sorted by page then day where that is allowed):
+
+| File | JSON | Table | Write / read |
+|---|---|---|---|
+| Day x page history, 2.3 million rows, 149,080 pages | 51.2 MB | 8.8 MB (x5.8) | 1.3 s / 0.25 s |
+| Query x page, four windows of 50,000 rows | 8.7 MB | 2.2 MB (x4.0) | 0.16 s / 0.05 s |
+| Page x query pairs, 100,000 rows | 16.3 MB | 1.1 MB (x14.4) | 0.16 s / 0.16 s |
+
+
 
 `archiveFile(src, dest)` keeps a file of any kind in an archive of 1 MB chunks, each compressed only when that saves 5 %
 or more (zstd 3), each with SHA-256, the whole file too. `extractFile` checks every chunk and the whole file and names a
