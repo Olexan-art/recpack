@@ -5,7 +5,7 @@ is read by every later version.
 
 ## 1.10.0 - 2026-11-28 (the first public release)
 
-- The package is `recpack` (unscoped). No format changes: every block, table and archive reads and writes as in 1.9.0,
+- The package is `@hromada/recpack` on npm (`recpack` alone was refused by npm as too close to another name). No format changes: every block, table and archive reads and writes as in 1.9.0,
   and the golden vectors are unchanged.
 - `extractFile` / `extractFileAsync(file, dest, { maxBytes })`: an archive whose file is larger is refused before anything
   is written (under 1 MB of archive can name 21 GB of zeros). **Default 20 GiB** (`MAX_EXTRACT_BYTES`); `maxBytes:

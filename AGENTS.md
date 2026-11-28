@@ -1,12 +1,12 @@
 # AGENTS.md - using recpack from code (for AI coding agents and people in a hurry)
 
 recpack stores JSON records, tables and files compactly and gives them back byte-exact. Node.js 22.15+, ESM only,
-no dependencies. Install: `npm i recpack`.
+no dependencies. Install: `npm i @hromada/recpack`.
 
 ## The functions you need
 
 ```ts
-import { pack, unpack, packTable, unpackTable, archiveFile, extractFile, patch, applyPatch, FormatError } from "recpack";
+import { pack, unpack, packTable, unpackTable, archiveFile, extractFile, patch, applyPatch, FormatError } from "@hromada/recpack";
 const block = pack(records);              // records: an array of JSON objects -> { codec, bytes }
 const back = unpack(block);               // store or send BOTH codec and bytes; unpack needs the codec number
 const buf = packTable({ id: ids, name: names, price: prices }, { delta: ["id"] });  // columns of equal length -> Buffer

@@ -2,12 +2,18 @@
 
 **Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas & chunked archives.**
 
-[![npm](https://img.shields.io/npm/v/recpack)](https://www.npmjs.com/package/recpack)
+[![npm](https://img.shields.io/npm/v/%40hromada%2Frecpack)](https://www.npmjs.com/package/@hromada/recpack)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%E2%89%A522.15-brightgreen)](package.json)
 [![deps](https://img.shields.io/badge/dependencies-0-brightgreen)](package.json)
 
 English · [Українська](README.uk.md)
+
+```sh
+npm i @hromada/recpack
+```
+
+The npm name has a scope: `recpack` alone is refused by npm as too close to another package's name.
 
 Arrays of JSON objects go in, a compact versioned block comes out, and `JSON.stringify` of what comes back is **the same
 string, byte for byte**: key order, numbers past 2^53, lone surrogates and all. Columns of millions of rows, patches
@@ -19,7 +25,7 @@ Node's own `zlib`.
 <sub>One block of all 200 pages (x16.9); the table below packs them in batches of 50 (x14.6).</sub>
 
 ```ts
-import { pack, unpack, packTable, unpackTable } from "recpack";
+import { pack, unpack, packTable, unpackTable } from "@hromada/recpack";
 const block = pack(records);                                 // { codec: 3, bytes }: columns + zstd
 JSON.stringify(unpack(block)) === JSON.stringify(records);   // always true
 const file = packTable({ day: days, page: pages, clicks }, { delta: ["day"] });   // a Buffer
@@ -66,12 +72,12 @@ of the content-defined chunks (`cdc`).
 
 | Import | What | Stability |
 |---|---|---|
-| `recpack` | `pack`, `unpack` (and async), `bestCodec`, `CAPS`, `makeDictionary`, `FormatError`, and everything below | stable |
-| `recpack/table` | `packTable`, `unpackTable` (and async), `orderBy`, `reorder`: int, decimal, f64, string, bool columns, nulls, projection, typed arrays | stable |
-| `recpack/archive` | `archiveFile`, `extractFile` (and async), `archiveInfo`, `cdcCut`: any file in checked 1 MB or content-defined chunks | stable |
-| `recpack/delta` | `patch`, `applyPatch` (deep), `digests`, `patchByDigests` | experimental |
-| `recpack/columns` | `encodeColumns`, `decodeColumns`, profiles | stable |
-| `recpack/internal` | `Writer`, `Reader` | no guarantees |
+| `@hromada/recpack` | `pack`, `unpack` (and async), `bestCodec`, `CAPS`, `makeDictionary`, `FormatError`, and everything below | stable |
+| `@hromada/recpack/table` | `packTable`, `unpackTable` (and async), `orderBy`, `reorder`: int, decimal, f64, string, bool columns, nulls, projection, typed arrays | stable |
+| `@hromada/recpack/archive` | `archiveFile`, `extractFile` (and async), `archiveInfo`, `cdcCut`: any file in checked 1 MB or content-defined chunks | stable |
+| `@hromada/recpack/delta` | `patch`, `applyPatch` (deep), `digests`, `patchByDigests` | experimental |
+| `@hromada/recpack/columns` | `encodeColumns`, `decodeColumns`, profiles | stable |
+| `@hromada/recpack/internal` | `Writer`, `Reader` | no guarantees |
 
 - **Codecs** 1-7: JSON lines or columns, zstd or brotli, codec 7 with a dictionary named by its hash. A codec number is
   never reused; a reader that meets one it does not know throws `FormatError`. Peers exchange `CAPS` and send only what

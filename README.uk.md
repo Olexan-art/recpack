@@ -4,13 +4,19 @@
 
 [English](README.md) · Українська
 
+```sh
+npm i @hromada/recpack
+```
+
+У назви на npm є scope: просте `recpack` npm не приймає, бо воно надто схоже на назву іншого пакета.
+
 На вході масиви JSON-об'єктів, на виході компактний версійований блок. `JSON.stringify` того, що повертається, дає
 **той самий рядок, байт у байт**, разом із порядком ключів, числами понад 2^53 і поодинокими сурогатами. Також:
 колонки з мільйонів рядків, патчі між двома версіями вкладеного об'єкта і файли будь-якого розміру шматками, що
 перевіряються й нарізаються за вмістом. Нічого, крім вбудованого в Node `zlib`.
 
 ```ts
-import { pack, unpack, packTable, unpackTable } from "recpack";
+import { pack, unpack, packTable, unpackTable } from "@hromada/recpack";
 const block = pack(records);                                 // { codec: 3, bytes }: колонки + zstd
 JSON.stringify(unpack(block)) === JSON.stringify(records);   // завжди true
 const file = packTable({ day: days, page: pages, clicks }, { delta: ["day"] });   // Buffer
@@ -59,12 +65,12 @@ const { rows, cols } = unpackTable(file, { columns: ["clicks"] });              
 
 | Імпорт | Що | Стабільність |
 |---|---|---|
-| `recpack` | `pack`, `unpack` (і асинхронні), `bestCodec`, `CAPS`, `makeDictionary`, `FormatError` і все нижче | стабільно |
-| `recpack/table` | `packTable`, `unpackTable` (і асинхронні), `orderBy`, `reorder`: колонки int, decimal, f64, string, bool, null, проєкція, типізовані масиви | стабільно |
-| `recpack/archive` | `archiveFile`, `extractFile` (і асинхронні), `archiveInfo`, `cdcCut`: будь-який файл шматками по 1 МБ або нарізаними за вмістом, з перевіркою | стабільно |
-| `recpack/delta` | `patch`, `applyPatch` (глибокий), `digests`, `patchByDigests` | експериментально |
-| `recpack/columns` | `encodeColumns`, `decodeColumns`, профілі | стабільно |
-| `recpack/internal` | `Writer`, `Reader` | без гарантій |
+| `@hromada/recpack` | `pack`, `unpack` (і асинхронні), `bestCodec`, `CAPS`, `makeDictionary`, `FormatError` і все нижче | стабільно |
+| `@hromada/recpack/table` | `packTable`, `unpackTable` (і асинхронні), `orderBy`, `reorder`: колонки int, decimal, f64, string, bool, null, проєкція, типізовані масиви | стабільно |
+| `@hromada/recpack/archive` | `archiveFile`, `extractFile` (і асинхронні), `archiveInfo`, `cdcCut`: будь-який файл шматками по 1 МБ або нарізаними за вмістом, з перевіркою | стабільно |
+| `@hromada/recpack/delta` | `patch`, `applyPatch` (глибокий), `digests`, `patchByDigests` | експериментально |
+| `@hromada/recpack/columns` | `encodeColumns`, `decodeColumns`, профілі | стабільно |
+| `@hromada/recpack/internal` | `Writer`, `Reader` | без гарантій |
 
 - **Кодеки** 1–7: JSON lines або колонки, zstd або brotli; кодек 7 зі словником, названим за його хешем. Номер кодека
   ніколи не використовується повторно; читач, що зустрів незнайомий, кидає `FormatError`. Сторони обмінюються `CAPS` і

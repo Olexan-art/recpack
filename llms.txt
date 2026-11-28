@@ -3,10 +3,10 @@
 > Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives, for Node.js
 > 22.15+ (ESM, Apache-2.0). `pack(records)` -> `{ codec, bytes }`, `unpack` gives back records whose `JSON.stringify`
 > is identical. Tables of millions of rows (`packTable`), nested-object patches (`patch`/`applyPatch`), files in checked,
-> content-defined chunks (`archiveFile`/`extractFile`). Uses only `node:zlib` (zstd, brotli). npm: `recpack`.
+> content-defined chunks (`archiveFile`/`extractFile`). Uses only `node:zlib` (zstd, brotli). npm: `@hromada/recpack`.
 
 Key facts for code generation:
-- `import { pack, unpack, packTable, unpackTable, archiveFile, extractFile, patch, applyPatch, bestCodec, CAPS, FormatError } from "recpack"`.
+- `import { pack, unpack, packTable, unpackTable, archiveFile, extractFile, patch, applyPatch, bestCodec, CAPS, FormatError } from "@hromada/recpack"`.
 - `pack(records: object[], { codec? })` -> `{ codec: number, bytes: Buffer }`; `unpack({ codec, bytes }, { maxBytes?, maxValues? })`.
 - `packTable(cols: Record<string, number[] | string[] | (number|string|boolean|null)[]>, { delta?, ragged?, level?, extra? })` -> `Buffer`;
   `unpackTable(buf, { columns?, typed?, maxRows?, maxTotalBytes? })` -> `{ rows, cols, extra }`.

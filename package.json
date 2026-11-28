@@ -1,5 +1,5 @@
 {
-  "name": "recpack",
+  "name": "@hromada/recpack",
   "version": "1.10.0",
   "type": "module",
   "description": "Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives.",
@@ -81,5 +81,8 @@
     "archive",
     "fastcdc",
     "byte-exact"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
