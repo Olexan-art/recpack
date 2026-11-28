@@ -1,11 +1,10 @@
 # recpack
 
-Compact, versioned blocks of JSON records. Used by GLLmolfar's network (helpers' kept pages and the hand-back) and,
-next, by the app's own crawl store. It has no dependencies beyond Node's `zlib` and nothing GLLmolfar-specific except
-the `PAGE` profile.
+Compact, versioned blocks of JSON records, decoded byte-exact. No dependencies beyond Node's `zlib`. The only
+domain-specific piece is the optional `PAGE` profile for crawled web pages.
 
 ```ts
-import { pack, unpack, CAPS, bestCodec } from "./src/index.js";
+import { pack, unpack, CAPS, bestCodec } from "recpack";
 const block = pack(records);                 // { codec: 3, bytes }: columns + zstd
 const back = unpack(block);                  // JSON.stringify(back) === JSON.stringify(records)
 const codec = bestCodec(peerCaps);           // what both sides decode; 0 = send plain JSON
@@ -32,7 +31,7 @@ Guarantees: `JSON.stringify(unpack(pack(x)))` equals `JSON.stringify(x)` for any
 with a block is a `FormatError`. The byte layout is in FORMAT.md, what the decoders defend against in SECURITY.md,
 changes in CHANGELOG.md. Licence: Apache-2.0 (LICENSE, NOTICE).
 
-
+## Codecs
 
 A block is `codec number + bytes`. A number is never reused; a reader that meets one it does not know throws
 `FormatError`. Peers exchange `CAPS` (`"rp1"`…) and send only what the other side decodes.
@@ -53,7 +52,7 @@ else as doubles; strings with a dictionary when they repeat. A value or differen
 integer, and a string with a lone surrogate is kept as its JSON text, so nothing is rounded or replaced. `ragged` lets a
 row table carry its list of names and its daily totals in the same file. `orderBy` sorts rows by integer keys natively.
 
-Measured on GLLmolfar's search watch files (rows sorted by page then day where that is allowed):
+Measured on search-analytics exports (rows sorted by page then day where that is allowed):
 
 | File | JSON | Table | Write / read |
 |---|---|---|---|
@@ -61,7 +60,7 @@ Measured on GLLmolfar's search watch files (rows sorted by page then day where t
 | Query x page, four windows of 50,000 rows | 8.7 MB | 2.2 MB (x4.0) | 0.16 s / 0.05 s |
 | Page x query pairs, 100,000 rows | 16.3 MB | 1.1 MB (x14.4) | 0.16 s / 0.16 s |
 
-
+## Archives
 
 `archiveFile(src, dest)` keeps a file of any kind in an archive of 1 MB chunks, each compressed only when that saves 5 %
 or more (zstd 3), each with SHA-256, the whole file too. `extractFile` checks every chunk and the whole file and names a
@@ -115,7 +114,7 @@ file is kept unless `overwrite`.
 `test/property.test.ts` packs 2000 generated batches through every codec (`RECPACK_CASES=20000` for more) and feeds
 mutated and random bytes to every decoder.
 
-
+## Next
 
 - Delta against the previous crawl of the same site: an unchanged page as an id and a hash (about 30 bytes).
 - Per-site string tables and zstd dictionaries.

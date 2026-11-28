@@ -20,7 +20,7 @@ decoder; `test/p0.test.ts` holds a test for each fixed weakness.
 ## What it does not do
 
 - It does not encrypt or sign. A block or archive says nothing about who made it; integrity against an attacker needs a
-  signature or a secure channel around it (GLLmolfar uses pvlink).
+  signature or a secure channel around it (for example an encrypted, authenticated link such as hromada).
 - The delta digests (`digests`, `patchByDigests`) are 4 bytes a group: an accidental match is unlikely, a deliberate one
   is easy. Do not use them where an attacker chooses the records.
 - Decoding is synchronous: a large block blocks the thread for as long as it takes. Use a worker for large inputs.

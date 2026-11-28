@@ -36,7 +36,7 @@ export interface Profile {
 
 export const GENERIC: Profile = { id: 0, first: [], derive: {}, relDates: [] };
 
-/** Crawled pages (GLLmolfar's PageRecord): which fields repeat others, measured on all 1000 records of the sample. */
+/** Crawled web pages (a crawler's page record): which fields repeat others, measured on all 1000 records of the sample. */
 export const PAGE: Profile = {
   id: 1,
   first: ["crawledAt", "url", "title", "metaDescription", "wordCount"],

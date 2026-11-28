@@ -1,6 +1,6 @@
 {
-  "name": "@gllmolfar/recpack",
-  "version": "1.9.0",
+  "name": "recpack",
+  "version": "1.10.0",
   "private": true,
   "type": "module",
   "description": "Compact, versioned blocks of JSON records: columnar binary layout plus zstd or brotli, decoded byte-exact. No dependencies beyond Node's zlib.",

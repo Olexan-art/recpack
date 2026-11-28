@@ -3,6 +3,12 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.10.0 - unreleased
+
+- The package is `recpack` (unscoped). No code or format changes: every block, table and archive reads and writes as in
+  1.9.0, and the golden vectors are unchanged.
+- recpack grew out of the GLLmolfar app; the README, FORMAT.md, SECURITY.md and source comments no longer refer to it.
+
 ## 1.9.0 - 2026-11-28
 
 - Content-defined chunks (FastCDC): `archiveFile(src, dest, { cdc: avg })` cuts where the bytes say (a rolling gear hash

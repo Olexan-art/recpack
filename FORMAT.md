@@ -16,7 +16,7 @@ codec number, a column type or a header field is never reused for something else
 
 ## Blocks (`pack`, `unpack`)
 
-A block is a codec number carried beside the bytes (pvlink puts it in the frame header; the GLLmolfar store in a column).
+A block is a codec number carried beside the bytes (a transport puts it in its frame header, a store in a column).
 
 | Codec | Bytes |
 |---|---|
