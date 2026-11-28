@@ -18,27 +18,33 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./columns": {
       "types": "./dist/columns.d.ts",
-      "import": "./dist/columns.js"
+      "import": "./dist/columns.js",
+      "default": "./dist/columns.js"
     },
     "./delta": {
       "types": "./dist/delta.d.ts",
-      "import": "./dist/delta.js"
+      "import": "./dist/delta.js",
+      "default": "./dist/delta.js"
     },
     "./archive": {
       "types": "./dist/archive.d.ts",
-      "import": "./dist/archive.js"
+      "import": "./dist/archive.js",
+      "default": "./dist/archive.js"
     },
     "./table": {
       "types": "./dist/table.d.ts",
-      "import": "./dist/table.js"
+      "import": "./dist/table.js",
+      "default": "./dist/table.js"
     },
     "./internal": {
       "types": "./dist/bytes.d.ts",
-      "import": "./dist/bytes.js"
+      "import": "./dist/bytes.js",
+      "default": "./dist/bytes.js"
     },
     "./package.json": "./package.json"
   },
