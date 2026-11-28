@@ -18,7 +18,7 @@ export class Writer {
   raw(buf: Uint8Array) { this.need(buf.length); this.b.set(buf, this.n); this.n += buf.length; }
   bits(arr: ArrayLike<boolean | number>) {
     const nb = (arr.length + 7) >> 3; this.need(nb); this.b.fill(0, this.n, this.n + nb);
-    for (let i = 0; i < arr.length; i++) if (arr[i]) this.b[this.n + (i >> 3)] |= 1 << (i & 7);
+    for (let i = 0; i < arr.length; i++) if (arr[i]) this.b[this.n + (i >> 3)]! |= 1 << (i & 7);
     this.n += nb;
   }
   out(): Buffer { return Buffer.from(this.b.subarray(0, this.n)); }
@@ -35,11 +35,11 @@ export class Reader {
   p = 0;
   constructor(private b: Buffer, budget = 20_000_000) { this.budget = budget; }
   private has(k: number) { if (this.p + k > this.b.length) throw new FormatError("truncated"); }
-  u8(): number { this.has(1); return this.b[this.p++]; }
+  u8(): number { this.has(1); return this.b[this.p++]!; }
   vu(): number {
     let v = 0, m = 1, c: number;
     do {
-      this.has(1); c = this.b[this.p++];
+      this.has(1); c = this.b[this.p++]!;
       v += (c & 127) * m; m *= 128;
       if (m > 2 ** 63) throw new FormatError("varint too long");
     } while (c & 128);
@@ -53,7 +53,7 @@ export class Reader {
   bits(n: number): Uint8Array {
     const nb = (n + 7) >> 3; this.has(nb);
     const a = new Uint8Array(n);
-    for (let i = 0; i < n; i++) a[i] = (this.b[this.p + (i >> 3)] >> (i & 7)) & 1;
+    for (let i = 0; i < n; i++) a[i] = (this.b[this.p + (i >> 3)]! >> (i & 7)) & 1;
     this.p += nb; return a;
   }
   /**

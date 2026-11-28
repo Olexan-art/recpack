@@ -110,7 +110,7 @@ function encObj(w: Writer, objs: Obj[], path: string, roots: (Obj | null)[] | nu
   const shapeId = new Map<string, number>(), shapes: string[][] = [], ids = new Array<number>(objs.length);
   for (let i = 0; i < objs.length; i++) {
     // the list itself, as JSON: joined with a separator, [] and [""] (or a key holding the separator) were one shape
-    const ks = Object.keys(objs[i]), key = JSON.stringify(ks);
+    const ks = Object.keys(objs[i]!), key = JSON.stringify(ks);
     let id = shapeId.get(key); if (id === undefined) { id = shapes.length; shapeId.set(key, id); shapes.push(ks); }
     ids[i] = id;
   }
@@ -120,7 +120,7 @@ function encObj(w: Writer, objs: Obj[], path: string, roots: (Obj | null)[] | nu
   const sets = shapes.map((s) => new Set(s));
   for (const k of unionKeys(shapes, top, ctx)) {
     const vals: Json[] = [], rs: (Obj | null)[] = [];
-    for (let i = 0; i < objs.length; i++) if (sets[ids[i]].has(k)) { vals.push(objs[i][k]); rs.push(top ? objs[i] : roots ? roots[i] : null); }
+    for (let i = 0; i < objs.length; i++) if (sets[ids[i]!]!.has(k)) { vals.push(objs[i]![k]!); rs.push(top ? objs[i]! : roots ? roots[i]! : null); }
     encCol(w, vals, top ? k : path + "." + k, top || roots ? rs : null, ctx, false);
   }
 }
@@ -131,17 +131,17 @@ function decObj(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
   for (let i = 0; i < ns; i++) { const l = r.count(), s: string[] = []; for (let j = 0; j < l; j++) s.push(r.str()); shapes.push(s); }
   if (!ns && n) throw new FormatError("no shape");
   const ids = new Array<number>(n).fill(0);
-  if (ns > 1) for (let i = 0; i < n; i++) { ids[i] = r.vu(); if (ids[i] >= ns) throw new FormatError("bad shape"); }
+  if (ns > 1) for (let i = 0; i < n; i++) { ids[i] = r.vu(); if (ids[i]! >= ns) throw new FormatError("bad shape"); }
   const sets = shapes.map((s) => new Set(s));
   const tmp: Obj[] = new Array(n); for (let i = 0; i < n; i++) tmp[i] = {};
   for (const k of unionKeys(shapes, top, ctx)) {
     const idx: number[] = [], rs: (Obj | null)[] = [];
-    for (let i = 0; i < n; i++) if (sets[ids[i]].has(k)) { idx.push(i); rs.push(top ? tmp[i] : roots ? roots[i] : null); }
+    for (let i = 0; i < n; i++) if (sets[ids[i]!]!.has(k)) { idx.push(i); rs.push(top ? tmp[i]! : roots ? roots[i]! : null); }
     const vals = decCol(r, idx.length, top ? k : path + "." + k, top || roots ? rs : null, ctx, false);
-    for (let j = 0; j < idx.length; j++) put(tmp[idx[j]], k, vals[j]);
+    for (let j = 0; j < idx.length; j++) put(tmp[idx[j]!]!, k, vals[j]!);
   }
   const out: Obj[] = new Array(n);
-  for (let i = 0; i < n; i++) { const o: Obj = {}, t = tmp[i]; for (const k of shapes[ids[i]]) put(o, k, t[k]); out[i] = o; }
+  for (let i = 0; i < n; i++) { const o: Obj = {}, t = tmp[i]!; for (const k of shapes[ids[i]!]!) put(o, k, t[k]!); out[i] = o; }
   return out;
 }
 
@@ -150,7 +150,7 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
   const fn = Object.hasOwn(ctx.profile.derive, path) ? ctx.profile.derive[path] : undefined;
   if (fn && !noDerive && roots) {
     const eq = new Array<boolean>(n), ex: Json[] = [];
-    for (let i = 0; i < n; i++) { const r = roots[i], e = r ? fn(r) : undefined; eq[i] = e !== undefined && e === vals[i]; if (!eq[i]) ex.push(vals[i]); }
+    for (let i = 0; i < n; i++) { const r = roots[i], e = r ? fn(r) : undefined; eq[i] = e !== undefined && e === vals[i]; if (!eq[i]) ex.push(vals[i]!); }
     w.u8(T.DERIVE); w.bits(eq); encCol(w, ex, path, null, ctx, true); return;
   }
   let allStr = true, allBool = true, allInt = true, allNum = true, allArr = true, allObj = true, anyNull = false;
@@ -204,7 +204,7 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
         while (p < m && prev[p] === cur[p]) p++;
         let s = 0; while (s < m - p && prev[prev.length - 1 - s] === cur[cur.length - 1 - s]) s++;
         w.vu(p); w.vu(s); w.vu(cur.length - p - s);
-        for (let i = p; i < cur.length - s; i++) w.vu(cur[i]);
+        for (let i = p; i < cur.length - s; i++) w.vu(cur[i]!);
         prev = cur;
       }
       return;
@@ -230,13 +230,13 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
       const fn = Object.hasOwn(ctx.profile.derive, path) ? ctx.profile.derive[path] : undefined; if (!fn || noDerive) throw new FormatError("bad derive");
       const eq = r.bits(n); let c = 0; for (const b of eq) if (!b) c++;
       const ex = decCol(r, c, path, null, ctx, true); let j = 0;
-      for (let i = 0; i < n; i++) { if (eq[i]) { const v = fn(rootOf(i)); if (v === undefined) throw new FormatError("bad derive"); out[i] = v; } else out[i] = ex[j++]; }
+      for (let i = 0; i < n; i++) { if (eq[i]) { const v = fn(rootOf(i)); if (v === undefined) throw new FormatError("bad derive"); out[i] = v; } else out[i] = ex[j++]!; }
       return out;
     }
     case T.NULLABLE: {
       const pres = r.bits(n); let c = 0; for (const b of pres) if (b) c++;
       const inner = decCol(r, c, path, roots ? roots.filter((_, i) => pres[i]) : null, ctx, noDerive); let j = 0;
-      for (let i = 0; i < n; i++) out[i] = pres[i] ? inner[j++] : null;
+      for (let i = 0; i < n; i++) out[i] = pres[i] ? inner[j++]! : null;
       return out;
     }
     case T.JSON: { const v = JSON.parse(r.str()); if (!Array.isArray(v) || v.length !== n) throw new FormatError("bad json column"); return v; }
@@ -266,18 +266,18 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
         if (p + s > prev.length) throw new FormatError("bad list");
         r.spend(p + s);
         const cur = new Array<number>(p + m + s);
-        for (let k = 0; k < p; k++) cur[k] = prev[k];
+        for (let k = 0; k < p; k++) cur[k] = prev[k]!;
         for (let k = 0; k < m; k++) cur[p + k] = r.vu();
-        for (let k = 0; k < s; k++) cur[p + m + k] = prev[prev.length - s + k];
+        for (let k = 0; k < s; k++) cur[p + m + k] = prev[prev.length - s + k]!;
         out[i] = cur.map(urlOf); prev = cur;
       }
       return out;
     }
     case T.ARR: {
-      const lens = new Array<number>(n); let tot = 0; for (let i = 0; i < n; i++) { lens[i] = r.count(); tot += lens[i]; }
+      const lens = new Array<number>(n); let tot = 0; for (let i = 0; i < n; i++) { lens[i] = r.count(); tot += lens[i]!; }
       if (++ctx.depth > MAX_DEPTH) throw new FormatError("too deep");
       const flat = decCol(r, tot, path + "[]", null, ctx, true); let k = 0; ctx.depth--;
-      for (let i = 0; i < n; i++) { out[i] = flat.slice(k, k + lens[i]); k += lens[i]; }
+      for (let i = 0; i < n; i++) { out[i] = flat.slice(k, k + lens[i]!); k += lens[i]!; }
       return out;
     }
     case T.OBJ: { if (++ctx.depth > MAX_DEPTH) throw new FormatError("too deep"); const o = decObj(r, n, path, roots, ctx); ctx.depth--; return o; }

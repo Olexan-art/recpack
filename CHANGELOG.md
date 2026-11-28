@@ -3,6 +3,11 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.4.1 - 2026-11-28
+
+- `noUncheckedIndexedAccess` on for the sources: every index read in the hot loops is bounded by its array and asserted;
+  nothing that runs changed. Tests keep it off (`tsconfig.test.json`); `npm run typecheck` checks both.
+
 ## 1.4.0 - 2026-11-28
 
 - A registry of codecs (`Codec`, `registerCodec`): a new format is a new row; ids 1-63 the library's, 64-255 an
@@ -28,7 +33,7 @@ is read by every later version.
   `recpack/delta` (experimental), `recpack/archive`, `recpack/table`, `recpack/internal` (no guarantees).
 - Apache-2.0 licence, its own lockfile, CI on Windows, Linux and macOS with Node 22 and 24.
 - FORMAT.md (every byte), SECURITY.md (what the decoders guarantee and what they do not).
-- Strict TypeScript; `noUncheckedIndexedAccess` is still off (63 places in the hot loops, planned).
+- Strict TypeScript; `noUncheckedIndexedAccess` came in 1.4.1.
 
 ## 1.2.2 - 2026-11-28
 

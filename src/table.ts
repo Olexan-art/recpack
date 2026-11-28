@@ -40,7 +40,7 @@ function scaleOf(v: ArrayLike<number>): number | null {
   for (let s = 0; s <= 6; s++) {
     const f = 10 ** s;
     let ok = true;
-    for (let k = 0; k < v.length; k++) { const x = v[k], n = Math.round(x * f); if (!(Math.abs(n) <= ZZ) || n / f !== x || Object.is(x, -0)) { ok = false; break; } }
+    for (let k = 0; k < v.length; k++) { const x = v[k]!, n = Math.round(x * f); if (!(Math.abs(n) <= ZZ) || n / f !== x || Object.is(x, -0)) { ok = false; break; } }
     if (ok) return s;
   }
   return null;
@@ -49,11 +49,11 @@ function scaleOf(v: ArrayLike<number>): number | null {
 /** Packs columns of equal length (or of any lengths, with `ragged`). */
 export function packTable(cols: Table, opts: TableOptions = {}): Buffer {
   const names = Object.keys(cols), level = opts.level ?? 9, delta = new Set(opts.delta || []);
-  const top = names.length ? cols[names[0]].length : 0;
-  if (!opts.ragged) for (const n of names) if (cols[n].length !== top) throw new RangeError(`column ${n}: ${cols[n].length} rows, expected ${top}`);
+  const top = names.length ? cols[names[0]!]!.length : 0;
+  if (!opts.ragged) for (const n of names) if (cols[n]!.length !== top) throw new RangeError(`column ${n}: ${cols[n]!.length} rows, expected ${top}`);
   const metas: ColMeta[] = [], bodies: Buffer[] = [];
   for (const name of names) {
-    const v = cols[name], w = new Writer(), rows = v.length, own = rows !== top ? { n: rows } : {};
+    const v = cols[name]!, w = new Writer(), rows = v.length, own = rows !== top ? { n: rows } : {};
     if (rows > 0 && typeof v[0] === "string") {
       const s = v as string[];
       for (const x of s) if (typeof x !== "string") throw new TypeError(`column ${name}: mixed strings and numbers`);
@@ -69,13 +69,13 @@ export function packTable(cols: Table, opts: TableOptions = {}): Buffer {
       const n = v as ArrayLike<number>;
       for (let k = 0; k < rows; k++) if (typeof n[k] !== "number") throw new TypeError(`column ${name}: row ${k} is not a number`);
       const scale = scaleOf(n);
-      if (scale == null) { const b = Buffer.alloc(rows * 8); for (let k = 0; k < rows; k++) b.writeDoubleLE(n[k], k * 8); w.raw(b); metas.push({ name, kind: "f64", ...own }); }
+      if (scale == null) { const b = Buffer.alloc(rows * 8); for (let k = 0; k < rows; k++) b.writeDoubleLE(n[k]!, k * 8); w.raw(b); metas.push({ name, kind: "f64", ...own }); }
       else {
         const f = 10 ** scale;
         let d = delta.has(name), last = 0;
-        if (d) for (let k = 0; k < rows; k++) { const x = Math.round(n[k] * f); if (!(Math.abs(x - last) <= ZZ)) { d = false; break; } last = x; }
+        if (d) for (let k = 0; k < rows; k++) { const x = Math.round(n[k]! * f); if (!(Math.abs(x - last) <= ZZ)) { d = false; break; } last = x; }
         last = 0;
-        for (let k = 0; k < rows; k++) { const x = Math.round(n[k] * f); w.vs(d ? x - last : x); last = x; }
+        for (let k = 0; k < rows; k++) { const x = Math.round(n[k]! * f); w.vs(d ? x - last : x); last = x; }
         metas.push({ name, kind: scale ? "dec" : "int", ...own, ...(scale ? { scale } : {}), ...(d ? { delta: 1 as const } : {}) });
       }
     }
@@ -145,7 +145,7 @@ export const isTable = (buf: Buffer) => buf.length >= 4 && buf.subarray(0, 4).eq
  * of the time a comparator takes.
  */
 export function orderBy(cols: Table, keys: string[]): number[] {
-  const rows = keys.length ? cols[keys[0]].length : 0, ks = keys.map((k) => cols[k]);
+  const rows = keys.length ? cols[keys[0]!]!.length : 0, ks = keys.map((k) => cols[k]!);
   const span: number[] = [];
   let room = rows;
   for (const c of ks) {
@@ -156,18 +156,18 @@ export function orderBy(cols: Table, keys: string[]): number[] {
   }
   if (rows && room < 2 ** 52) {
     const packed = new Float64Array(rows);
-    for (let r = 0; r < rows; r++) { let v = 0; for (let j = 0; j < ks.length; j++) v = v * span[j] + (ks[j][r] as number); packed[r] = v * rows + r; }
+    for (let r = 0; r < rows; r++) { let v = 0; for (let j = 0; j < ks.length; j++) v = v * span[j]! + (ks[j]![r] as number); packed[r] = v * rows + r; }
     packed.sort();
     const ord = new Array<number>(rows);
-    for (let r = 0; r < rows; r++) ord[r] = packed[r] % rows;
+    for (let r = 0; r < rows; r++) ord[r] = packed[r]! % rows;
     return ord;
   }
   const ord = Array.from({ length: rows }, (_, k) => k);
-  return ord.sort((a, b) => { for (const c of ks) { const x = c[a], y = c[b]; if (x !== y) return x < y ? -1 : 1; } return a - b; });
+  return ord.sort((a, b) => { for (const c of ks) { const x = c[a]!, y = c[b]!; if (x !== y) return x < y ? -1 : 1; } return a - b; });
 }
 /** The same columns in the given row order. */
 export function reorder<T extends Table>(cols: T, ord: number[]): T {
   const o: Table = {};
-  for (const [n, c] of Object.entries(cols)) { const a = new Array(ord.length); for (let k = 0; k < ord.length; k++) a[k] = c[ord[k]]; o[n] = a; }
+  for (const [n, c] of Object.entries(cols)) { const a = new Array(ord.length); for (let k = 0; k < ord.length; k++) a[k] = c[ord[k]!]; o[n] = a; }
   return o as T;
 }

@@ -25,7 +25,7 @@ const put = (o: Obj, k: string, v: Json) => { if (k === "__proto__") Object.defi
 export function patch(prev: object, cur: object): Patch {
   const p = JSON.parse(JSON.stringify(prev)) as Obj, c = JSON.parse(JSON.stringify(cur)) as Obj;
   const out: Patch = {}, s: Obj = {};
-  for (const k of Object.keys(c)) if (!Object.hasOwn(p, k) || !sameJson(p[k], c[k])) put(s, k, c[k]);
+  for (const k of Object.keys(c)) if (!Object.hasOwn(p, k) || !sameJson(p[k]!, c[k]!)) put(s, k, c[k]!);
   const d = Object.keys(p).filter((k) => !Object.hasOwn(c, k));
   if (Object.keys(s).length) out.s = s;
   if (d.length) out.d = d;
@@ -44,15 +44,15 @@ export function applyPatch(prev: object, pt: Patch): Obj {
   const keys = pt.o ?? Object.keys(p).filter((k) => !gone.has(k)).concat(Object.keys(s).filter((k) => !Object.hasOwn(p, k)));
   const out: Obj = {};
   for (const k of keys) {
-    if (Object.hasOwn(s, k)) put(out, k, s[k]);
-    else if (Object.hasOwn(p, k) && !gone.has(k)) put(out, k, p[k]);
+    if (Object.hasOwn(s, k)) put(out, k, s[k]!);
+    else if (Object.hasOwn(p, k) && !gone.has(k)) put(out, k, p[k]!);
     else throw new Error("patch does not fit its record: " + k);
   }
   return out;
 }
 
 const GROUPS = 8;
-const groupOf = (k: string) => createHash("sha256").update(k).digest()[0] % GROUPS;
+const groupOf = (k: string) => createHash("sha256").update(k).digest()[0]! % GROUPS;
 
 /**
  * A short digest of a record for the other side to say what changed: its keys fall in eight groups by name, each group
@@ -61,7 +61,7 @@ const groupOf = (k: string) => createHash("sha256").update(k).digest()[0] % GROU
  */
 export function digests(rec: object, volatile: readonly string[] = []): string {
   const r = JSON.parse(JSON.stringify(rec)) as Obj, h = Array.from({ length: GROUPS }, () => createHash("sha256"));
-  for (const k of Object.keys(r).sort()) if (!volatile.includes(k)) h[groupOf(k)].update(k + "\u0000" + JSON.stringify(r[k]) + "\u0000");
+  for (const k of Object.keys(r).sort()) if (!volatile.includes(k)) h[groupOf(k)]!.update(k + "\u0000" + JSON.stringify(r[k]) + "\u0000");
   return Buffer.concat(h.map((x) => x.digest().subarray(0, 4))).toString("base64");
 }
 
@@ -74,7 +74,7 @@ export function patchByDigests(prevDigest: string, cur: object, volatile: readon
   const changed = new Set<number>();
   for (let g = 0; g < GROUPS; g++) if (was.length !== now.length || !was.subarray(g * 4, g * 4 + 4).equals(now.subarray(g * 4, g * 4 + 4))) changed.add(g);
   const s: Obj = {};
-  for (const k of Object.keys(c)) if (volatile.includes(k) || changed.has(groupOf(k))) put(s, k, c[k]);
+  for (const k of Object.keys(c)) if (volatile.includes(k) || changed.has(groupOf(k))) put(s, k, c[k]!);
   return Object.keys(s).length ? { s, o: Object.keys(c) } : { o: Object.keys(c) };
 }
 
