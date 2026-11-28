@@ -11,7 +11,7 @@ const block = pack(records);              // records: an array of JSON objects -
 const back = unpack(block);               // store or send BOTH codec and bytes; unpack needs the codec number
 const buf = packTable({ id: ids, name: names, price: prices }, { delta: ["id"] });  // columns of equal length -> Buffer
 const t = unpackTable(buf);               // { rows, cols: { id: number[], ... }, extra }
-archiveFile("big.jsonl", "big.rpa");      // any file; extractFile("big.rpa", "out.jsonl", { maxBytes: 1e9 })
+archiveFile("big.jsonl", "big.rpa");      // any file; extractFile("big.rpa", "out.jsonl") (20 GiB at most by default)
 const p = patch(oldObj, newObj, { deep: true }); const again = applyPatch(oldObj, p);
 ```
 
@@ -38,7 +38,7 @@ the chunks around it (compare `archiveInfo(dest).chunks[i].sha256`).
 - **Losing the codec number.** A block is `{ codec, bytes }`; `bytes` alone cannot be decoded.
 - **Packing one record per block.** Batches of at least a few dozen records; one record compresses badly.
 - **Untrusted input without limits.** `unpack(b, { maxBytes, maxValues })`, `unpackTable(b, { maxRows, maxTotalBytes })`,
-  and always `extractFile(..., { maxBytes })` for archives from others (its default is unlimited).
+  and `extractFile(..., { maxBytes })` lower than its 20 GiB default when you know the size to expect.
 - **Catching the wrong error.** Bad input is always `FormatError` (with `cause`); anything else is a bug - report it.
 - **Columns of different lengths** need `{ ragged: true }` in `packTable`.
 - **Expecting encryption.** recpack neither encrypts nor signs.

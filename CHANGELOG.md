@@ -8,8 +8,10 @@ is read by every later version.
 - The package is `recpack` (unscoped). No format changes: every block, table and archive reads and writes as in 1.9.0,
   and the golden vectors are unchanged.
 - `extractFile` / `extractFileAsync(file, dest, { maxBytes })`: an archive whose file is larger is refused before anything
-  is written (a few KB of archive can name gigabytes of zeros). The default stays unlimited; pass it for archives from
-  others. (Security review, finding R1.)
+  is written (under 1 MB of archive can name 21 GB of zeros). **Default 20 GiB** (`MAX_EXTRACT_BYTES`); `maxBytes:
+  Infinity` lifts it. Before, extraction wrote whatever size the manifest declared. (Security review, finding R1.)
+- `archiveFileAsync(src, dest, { cdc })`: content-defined chunks in the async pipeline too, cut exactly where `archiveFile`
+  cuts.
 - `archiveFile({ cdc })` takes an average chunk of 4 KB to 16 MB, an integer (`CDC_MIN_AVG`, `CDC_MAX_AVG`); anything
   else is a `RangeError` (it made degenerate chunk lists). (R2.)
 - `FormatError` has the name `FormatError` (it said `Error`).

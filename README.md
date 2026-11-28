@@ -76,8 +76,8 @@ of the content-defined chunks (`cdc`).
   strings as a dictionary, URLs as ids, objects' key orders as shapes. A **profile** names fields that usually equal a
   function of others; it changes the size only, never what comes back.
 - **Safety**: anything wrong with a block, table or archive is a `FormatError`, never another exception; every decoder
-  has limits (`maxBytes`, `maxValues`, `maxRows`, `maxTotalBytes`; for archives from others pass `extractFile`'s
-  `maxBytes`). Details: [SECURITY.md](SECURITY.md).
+  has limits by default (`maxBytes`, `maxValues`, `maxRows`, `maxTotalBytes`; `extractFile` stops at 20 GiB unless told
+  otherwise). Details: [SECURITY.md](SECURITY.md).
 
 The byte layout: [FORMAT.md](FORMAT.md). Changes: [CHANGELOG.md](CHANGELOG.md). For agents and LLMs:
 [AGENTS.md](AGENTS.md), [llms.txt](llms.txt).
@@ -85,7 +85,7 @@ The byte layout: [FORMAT.md](FORMAT.md). Changes: [CHANGELOG.md](CHANGELOG.md). 
 ## Develop
 
 ```sh
-npm ci && npm test        # 56 tests; npm run typecheck, npm run lint, npm run build
+npm ci && npm test        # 58 tests; npm run typecheck, npm run lint, npm run build
 ```
 
 Node 22.15 or later (zstd in `node:zlib`). No dependencies. recpack grew out of the GLLmolfar app's crawl store.

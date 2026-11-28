@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { archiveFile, archiveFileAsync, extractFile, extractFileAsync, FormatError } from "../src/index.js";
+import { archiveFile, archiveFileAsync, extractFile, extractFileAsync, FormatError, MAX_EXTRACT_BYTES } from "../src/index.js";
 
 const tmp = (t: { after: (f: () => void) => void }) => { const d = mkdtempSync(join(tmpdir(), "rp-audit-")); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 
@@ -42,4 +42,33 @@ test("hostile archives: 400 mutated copies (manifest, headers, chunks) give the 
       catch (e) { assert.ok(e instanceof FormatError, `copy ${k}: ${(e as Error).name}: ${(e as Error).message}`); }
     }
   }
+});
+
+test("1.10: archiveFileAsync takes cdc and cuts exactly where archiveFile does", async (t) => {
+  const d = tmp(t), src = join(d, "f.bin");
+  const { randomBytes } = await import("node:crypto");
+  writeFileSync(src, Buffer.concat([randomBytes(3 * 1024 * 1024), Buffer.alloc(2 * 1024 * 1024, 7), randomBytes(1024 * 1024)]));
+  const a = archiveFile(src, join(d, "a.rpa"), { cdc: 64 * 1024 }), b = await archiveFileAsync(src, join(d, "b.rpa"), { cdc: 64 * 1024 });
+  assert.ok(a.chunks.length > 10);
+  assert.deepEqual(b.chunks.map((c) => [c.raw, c.sha256]), a.chunks.map((c) => [c.raw, c.sha256]), "the same chunks");
+  assert.deepEqual(b.cdc, a.cdc);
+  await extractFileAsync(join(d, "b.rpa"), join(d, "back"));
+  assert.ok(readFileSync(join(d, "back")).equals(readFileSync(src)));
+  await assert.rejects(archiveFileAsync(src, join(d, "x.rpa"), { cdc: 100 }), RangeError);
+});
+
+test("1.10: by default extractFile refuses a file past 20 GiB - an archive under 1 MB that names 21 GB of zeros", async (t) => {
+  const d = tmp(t), { zstdCompressSync } = await import("node:zlib"), { createHash } = await import("node:crypto");
+  const real = join(d, "r.rpa"); writeFileSync(join(d, "one"), "x"); archiveFile(join(d, "one"), real);
+  const magic = readFileSync(real).subarray(0, 4);
+  const CH = 64 * 1024 * 1024, zeros = Buffer.alloc(CH), z = zstdCompressSync(zeros), sha = createHash("sha256").update(zeros).digest("hex");
+  const n = 330, parts: Buffer[] = [magic], chunks: unknown[] = []; let at = magic.length;
+  for (let i = 0; i < n; i++) { const h = Buffer.alloc(5); h.writeUInt32LE(z.length + 1, 0); h[4] = 1; parts.push(h, z); chunks.push({ at, len: z.length, raw: CH, codec: 1, sha256: sha }); at += 5 + z.length; }
+  const man = Buffer.from(JSON.stringify({ name: "z", mime: "application/octet-stream", size: n * CH, sha256: sha, chunk: CH, chunks })), tail = Buffer.alloc(4); tail.writeUInt32LE(man.length, 0);
+  parts.push(man, tail, magic); writeFileSync(join(d, "bomb.rpa"), Buffer.concat(parts));
+  assert.ok(statSync(join(d, "bomb.rpa")).size < 1024 * 1024, "the bomb is small");
+  assert.throws(() => extractFile(join(d, "bomb.rpa"), join(d, "out")), (e) => e instanceof FormatError && /maxBytes/.test(e.message));
+  await assert.rejects(extractFileAsync(join(d, "bomb.rpa"), join(d, "out")), /maxBytes/);
+  assert.equal(existsSync(join(d, "out.part")), false);
+  assert.equal(MAX_EXTRACT_BYTES, 20 * 1024 ** 3);
 });

@@ -42,8 +42,10 @@ export function cdcCut(buf: Uint8Array, n: number, p: { min: number; avg: number
   return end;
 }
 /** 1.10: an archive whose file would pass `maxBytes` is refused before anything is written. */
-function withinLimit(m: ArchiveManifest, maxBytes?: number): ArchiveManifest {
-  if (maxBytes !== undefined && m.size > maxBytes) throw new FormatError(`the archived file is ${m.size} bytes, more than maxBytes (${maxBytes})`);
+/** 1.10: the largest file extractFile writes unless told otherwise (20 GiB; `maxBytes: Infinity` lifts it). */
+export const MAX_EXTRACT_BYTES = 20 * 1024 ** 3;
+function withinLimit(m: ArchiveManifest, maxBytes = MAX_EXTRACT_BYTES): ArchiveManifest {
+  if (m.size > maxBytes) throw new FormatError(`the archived file is ${m.size} bytes, more than maxBytes (${maxBytes})`);
   return m;
 }
 /** 1.10: the average chunk a caller may ask for (4 KB to 16 MB, an integer): outside it the cut points made no sense. */
@@ -175,7 +177,7 @@ function checkManifest(m: unknown, manifestAt: number): ArchiveManifest {
  * everything matched, so a damaged chunk (named in the error) leaves nothing behind. An existing `dest` is kept unless
  * `overwrite` is set.
  */
-export function extractFile(file: string, dest: string, o: { overwrite?: boolean; /** 1.10: refuse an archive whose file is larger than this many bytes, before anything is written (a hostile archive can name a file far larger than itself: zstd turns a few bytes into a 64 MB chunk) */ maxBytes?: number } = {}): ArchiveManifest {
+export function extractFile(file: string, dest: string, o: { overwrite?: boolean; /** 1.10: refuse an archive whose file is larger than this many bytes, before anything is written (a hostile archive can name a file far larger than itself: zstd turns a few bytes into a 64 MB chunk). Default 20 GiB; Infinity for no limit */ maxBytes?: number } = {}): ArchiveManifest {
   if (!o.overwrite && existsSync(dest)) throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
   const part = dest + ".part";
   const m = withinLimit(archiveInfo(file), o.maxBytes);
@@ -209,8 +211,10 @@ const zstdAsync = typeof zlib.zstdCompress === "function" ? promisify(zlib.zstdC
 const zstd3 = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } };
 
 /** archiveFile on fs/promises and zlib's thread pool: the same file in it (async zstd frames omit the content size, so the bytes may differ). */
-export async function archiveFileAsync(src: string, dest: string, o: { name?: string; mime?: string; chunk?: number } = {}): Promise<ArchiveManifest> {
-  const chunk = o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
+export async function archiveFileAsync(src: string, dest: string, o: { name?: string; mime?: string; chunk?: number; /** 1.10: content-defined chunks, as archiveFile (the same cuts, so the same archive) */ cdc?: number } = {}): Promise<ArchiveManifest> {
+  if (o.cdc !== undefined && (!Number.isSafeInteger(o.cdc) || o.cdc < CDC_MIN_AVG || o.cdc > CDC_MAX_AVG)) throw new RangeError(`cdc ${o.cdc}: an average chunk of ${CDC_MIN_AVG} to ${CDC_MAX_AVG} bytes`);
+  const cdc = o.cdc ? cdcOf(o.cdc) : null;
+  const chunk = cdc ? cdc.max : o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
   if (!Number.isSafeInteger(chunk) || chunk < 1 || chunk > MAX_ARCHIVE_CHUNK) throw new RangeError(`chunk ${chunk}: 1 byte to ${MAX_ARCHIVE_CHUNK}`);
   const fin = await open(src, "r"), part = dest + ".part", fout = await open(part, "w");
   let ok = false, storedRun = 0;
@@ -228,10 +232,15 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
       chunks.push({ at: pos, len: data.length, raw: j.raw.length, codec, sha256: createHash("sha256").update(j.raw).digest("hex") });
       pos += 5 + data.length;
     };
-    for (let off = 0; off < size; off += chunk) {
-      const want = Math.min(chunk, size - off), raw = Buffer.allocUnsafe(want);
-      let n = 0; while (n < want) { const { bytesRead } = await fin.read(raw, n, want - n, off + n); if (!bytesRead) break; n += bytesRead; }
+    let step = 0;
+    for (let off = 0; off < size; off += step) {
+      const want = Math.min(chunk, size - off), buf = Buffer.allocUnsafe(want);
+      let n = 0; while (n < want) { const { bytesRead } = await fin.read(buf, n, want - n, off + n); if (!bytesRead) break; n += bytesRead; }
       if (n !== want) throw new FormatError("the file changed while it was archived");
+      if (cdc) n = cdcCut(buf, n, cdc);
+      step = n;
+      // a chunk of its own (the rest of the read is read again for the next one; with cdc the reads overlap)
+      const raw = n === want ? buf : Buffer.from(buf.subarray(0, n));
       whole.update(raw);
       const sample = storedRun >= 3 && n > 64 * 1024;
       const out = (async (): Promise<{ data: Buffer; codec: 0 | 1 }> => {
@@ -244,7 +253,7 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
       if (pending.length >= 4) await writeOne(pending.shift()!);
     }
     while (pending.length) await writeOne(pending.shift()!);
-    const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks };
+    const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks, ...(cdc ? { cdc } : {}) };
     const mj = Buffer.from(JSON.stringify(man)), tail = Buffer.alloc(4); tail.writeUInt32LE(mj.length, 0);
     await fout.write(Buffer.concat([mj, tail, MAGIC]));
     ok = true;
@@ -257,7 +266,7 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
 }
 
 /** extractFile on fs/promises and zlib's thread pool: the same checks, `.part` then rename. */
-export async function extractFileAsync(file: string, dest: string, o: { overwrite?: boolean; /** 1.10: refuse an archive whose file is larger than this many bytes, before anything is written (a hostile archive can name a file far larger than itself: zstd turns a few bytes into a 64 MB chunk) */ maxBytes?: number } = {}): Promise<ArchiveManifest> {
+export async function extractFileAsync(file: string, dest: string, o: { overwrite?: boolean; /** 1.10: refuse an archive whose file is larger than this many bytes, before anything is written (a hostile archive can name a file far larger than itself: zstd turns a few bytes into a 64 MB chunk). Default 20 GiB; Infinity for no limit */ maxBytes?: number } = {}): Promise<ArchiveManifest> {
   if (!o.overwrite && existsSync(dest)) throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
   const m = withinLimit(archiveInfo(file), o.maxBytes);
   const part = dest + ".part", fin = await open(file, "r"), fout = await open(part, "w"), whole = createHash("sha256");
