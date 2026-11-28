@@ -22,6 +22,16 @@ is read by every later version.
 - Types: `UnpackedTable` columns are `Float64Array | Array<number | null> | Array<string | null> | Array<boolean | null>`,
   as they come back (it said `number[] | string[]`). TypeScript code calling array methods on a column may need to
   narrow it first.
+- Tables: `maxCells` (200 million by default) caps the cells all decoded columns make together. A bool column or a
+  column of nulls takes a bit a row, so `maxTotalBytes` alone let 2 GiB of columns make 16 billion values.
+- Archives: `archiveInfo` checks `RPA1` at the start of the file as well as at its end; new `archiveInfoAsync` (on
+  fs/promises; `extractFileAsync` uses it). `extractFile` and `extractFileAsync` never write or rename through a symbolic
+  link at `dest` or `dest.part` (checked before the part is opened and again before the rename; `O_NOFOLLOW` where the
+  system has it).
+- A varint read as a count, length or offset past 2^53 - 1 is a `FormatError` ("varint too large"); zigzag integers
+  keep their range (to 2^52).
+- `tableHash` is cached for a frozen string table (`Object.freeze(table)`), which cannot change: a large shared table is
+  hashed once per length instead of once per batch. A table that can change is hashed every time, as since 1.5.
 
 ## 1.10.4 - 2026-11-28
 

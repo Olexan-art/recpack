@@ -13,6 +13,8 @@ Blocks, tables and archives may come from another computer or from a damaged dis
 | A block that inflates without end | Refused past `maxBytes` (64 MiB by default) |
 | A block that makes millions of values from a few bytes | Refused past `maxValues` (20 million by default) |
 | Nesting deeper than 64 | Refused, in every codec and in values kept as JSON text (1.10.5); `pack` refuses such records with a `RangeError` |
+| A table of bool or null columns (a bit a row) | Refused past `maxCells` (200 million cells by default, 1.10.5) |
+| A symbolic link at the destination of `extractFile` or at its `.part` | Refused: nothing is written or renamed through it (1.10.5) |
 | Keys such as `__proto__` | Set as own properties, never a prototype change |
 | An archive manifest with sizes, offsets or counts that do not fit | Refused before anything is allocated or read |
 | A damaged archive chunk | Named in the error; nothing is left at the destination (`.part`, then rename) |

@@ -62,7 +62,14 @@ export class Reader {
   constructor(private b: Buffer, budget = 20_000_000) { this.budget = budget; }
   private has(k: number) { if (this.p + k > this.b.length) throw new FormatError("truncated"); }
   u8(): number { this.has(1); return this.b[this.p++]!; }
+  /** An unsigned count, length or offset: exact, so 2^53 - 1 at most (1.10.5: "varint too large" past it). */
   vu(): number {
+    const v = this.vuWide();
+    if (v > Number.MAX_SAFE_INTEGER) throw new FormatError("varint too large");
+    return v;
+  }
+  /** The varint as read (a zigzag integer's may pass 2^53: -(2^53 - 1) is 2^54 - 3). */
+  private vuWide(): number {
     let v = 0, m = 1, c: number;
     do {
       this.has(1); c = this.b[this.p++]!;
@@ -71,7 +78,7 @@ export class Reader {
     } while (c & 128);
     return v;
   }
-  vs(): number { const u = this.vu(); return u % 2 ? -(u + 1) / 2 : u / 2; }
+  vs(): number { const u = this.vuWide(); return u % 2 ? -(u + 1) / 2 : u / 2; }
   str(): string { const l = this.vu(); this.has(l); const s = this.b.toString("utf8", this.p, this.p + l); this.p += l; return s; }
   bytes(): Buffer { const l = this.vu(); this.has(l); const s = this.b.subarray(this.p, this.p + l); this.p += l; return s; }
   /** Exactly n bytes, no length before them. */

@@ -117,12 +117,12 @@ export type UnpackedTable = { rows: number; cols: Record<string, Float64Array | 
  * rather than taking the memory. Unknown kinds, short columns and trailing bytes are a FormatError.
  */
 /** 1.5: what one table may make: rows a column (100 million), bytes a column once inflated (512 MiB), columns (10 000). */
-export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (no boxing: a third of the memory on large tables) */ typed?: boolean }
-type Limits = { maxRows: number; maxBytes: number; total: number; only: Set<string> | null; typed?: boolean };
+export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (no boxing: a third of the memory on large tables) */ typed?: boolean; /** 1.10.5: cells all decoded columns together may make (200 million): a bool column or a column of nulls takes a bit a row, so maxTotalBytes alone let 2 GiB make 16 billion of them */ maxCells?: number }
+type Limits = { maxRows: number; maxBytes: number; total: number; cells: number; only: Set<string> | null; typed?: boolean };
 /** The header, each column's packed bytes and the limits: nothing inflated yet. */
 function readTable(buf: Buffer, opts: number | UnpackTableOptions): { meta: Meta; packed: Buffer[]; L: Limits } {
   const o = typeof opts === "number" ? { maxRows: opts } : opts;
-  const L: Limits = { maxRows: o.maxRows ?? 100_000_000, typed: !!o.typed, maxBytes: o.maxBytes ?? 512 * 1024 * 1024, total: o.maxTotalBytes ?? 2 * 1024 * 1024 * 1024, only: o.columns ? new Set(o.columns) : null };
+  const L: Limits = { maxRows: o.maxRows ?? 100_000_000, typed: !!o.typed, maxBytes: o.maxBytes ?? 512 * 1024 * 1024, total: o.maxTotalBytes ?? 2 * 1024 * 1024 * 1024, cells: o.maxCells ?? 200_000_000, only: o.columns ? new Set(o.columns) : null };
   const maxColumns = o.maxColumns ?? 10_000;
   if (buf.length < 4 || !buf.subarray(0, 4).equals(MAGIC)) throw new FormatError("not a table");
   const r = new Reader(buf.subarray(4));
@@ -171,6 +171,8 @@ function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => 
     let rows = c.n === undefined ? meta.rows : c.n;
     if (!Number.isSafeInteger(rows) || rows < 0 || rows > maxRows) throw new FormatError(`column ${c.name}: bad length`);
     if (!wanted(L, c)) continue; // 1.6: a column not asked for is skipped, not inflated
+    // 1.10.5: the cells every decoded column makes, together, before this one is inflated
+    L.cells -= rows; if (L.cells < 0) throw new FormatError("the table makes more than maxCells cells");
     const body = inflate(i, c);
     // every value takes at least one byte (a double eight): a header claiming more rows than the bytes can hold is refused
     // before anything is allocated for them

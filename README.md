@@ -74,7 +74,7 @@ of the content-defined chunks (`cdc`).
 |---|---|---|
 | `@hromada/recpack` | `pack`, `unpack` (and async), `bestCodec`, `CAPS`, `makeDictionary`, `FormatError`, and everything below | stable |
 | `@hromada/recpack/table` | `packTable`, `unpackTable` (and async), `orderBy`, `reorder`: int, decimal, f64, string, bool columns, nulls, projection, typed arrays | stable |
-| `@hromada/recpack/archive` | `archiveFile`, `extractFile` (and async), `archiveInfo`, `cdcCut`: any file in checked 1 MB or content-defined chunks | stable |
+| `@hromada/recpack/archive` | `archiveFile`, `extractFile`, `archiveInfo` (and async), `cdcCut`: any file in checked 1 MB or content-defined chunks | stable |
 | `@hromada/recpack/delta` | `patch`, `applyPatch` (deep), `digests`, `patchByDigests` | experimental |
 | `@hromada/recpack/columns` | `encodeColumns`, `decodeColumns`, profiles | stable |
 | `@hromada/recpack/internal` | `Writer`, `Reader` | no guarantees |
@@ -86,7 +86,7 @@ of the content-defined chunks (`cdc`).
   strings as a dictionary, URLs as ids, objects' key orders as shapes. A **profile** names fields that usually equal a
   function of others; it changes the size only, never what comes back.
 - **Safety**: anything wrong with a block, table or archive is a `FormatError`, never another exception; every decoder
-  has limits by default (`maxBytes`, `maxValues`, `maxRows`, `maxTotalBytes`; `extractFile` stops at 20 GiB unless told
+  has limits by default (`maxBytes`, `maxValues`, `maxRows`, `maxTotalBytes`, `maxCells`; `extractFile` stops at 20 GiB unless told
   otherwise). Details: [SECURITY.md](https://github.com/Olexan-art/recpack/blob/main/SECURITY.md).
 
 The byte layout: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FORMAT.md). Changes: [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md). For agents and LLMs:

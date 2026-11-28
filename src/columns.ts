@@ -79,11 +79,22 @@ export function profileHash(p: Profile): Buffer {
 }
 /**
  * 1.4: the first `len` strings of a shared table as 8 bytes. 1.5: not cached - a cache keyed by the array and its length
- * answered with the old hash after a string inside the array changed.
+ * answered with the old hash after a string inside the array changed. 1.10.5: cached for a frozen table only
+ * (`Object.freeze(table)`), which cannot change: a large table shared by many batches is hashed once per length.
  */
 export function tableHash(table: readonly string[], len = table.length): Buffer {
-  return createHash("sha256").update(JSON.stringify(len === table.length ? table : table.slice(0, len))).digest().subarray(0, 8);
+  const frozen = Object.isFrozen(table);
+  const hit = frozen ? TABLE_HASHES.get(table)?.get(len) : undefined;
+  if (hit) return Buffer.from(hit);
+  const h = createHash("sha256").update(JSON.stringify(len === table.length ? table : table.slice(0, len))).digest().subarray(0, 8);
+  if (frozen) {
+    const m = TABLE_HASHES.get(table) ?? new Map<number, Buffer>();
+    TABLE_HASHES.set(table, m);
+    if (m.size < 64) m.set(len, Buffer.from(h));
+  }
+  return h;
 }
+const TABLE_HASHES = new WeakMap<readonly string[], Map<number, Buffer>>();
 /** 1.4: profiles a decoder knows: the library's (0-63) and an application's own (64 and up). */
 export function profilesWith(extra: readonly Profile[] = []): Record<number, Profile> {
   const all: Record<number, Profile> = { ...PROFILES };
