@@ -3,11 +3,11 @@
 **Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas & chunked archives.**
 
 [![npm](https://img.shields.io/npm/v/%40hromada%2Frecpack)](https://www.npmjs.com/package/@hromada/recpack)
-[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![node](https://img.shields.io/badge/node-%E2%89%A522.15-brightgreen)](package.json)
-[![deps](https://img.shields.io/badge/dependencies-0-brightgreen)](package.json)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/Olexan-art/recpack/blob/main/LICENSE)
+[![node](https://img.shields.io/badge/node-%E2%89%A522.15-brightgreen)](https://github.com/Olexan-art/recpack/blob/main/package.json)
+[![deps](https://img.shields.io/badge/dependencies-0-brightgreen)](https://github.com/Olexan-art/recpack/blob/main/package.json)
 
-English · [Українська](README.uk.md)
+English · [Українська](https://github.com/Olexan-art/recpack/blob/main/README.uk.md)
 
 ```sh
 npm i @hromada/recpack
@@ -87,10 +87,10 @@ of the content-defined chunks (`cdc`).
   function of others; it changes the size only, never what comes back.
 - **Safety**: anything wrong with a block, table or archive is a `FormatError`, never another exception; every decoder
   has limits by default (`maxBytes`, `maxValues`, `maxRows`, `maxTotalBytes`; `extractFile` stops at 20 GiB unless told
-  otherwise). Details: [SECURITY.md](SECURITY.md).
+  otherwise). Details: [SECURITY.md](https://github.com/Olexan-art/recpack/blob/main/SECURITY.md).
 
-The byte layout: [FORMAT.md](FORMAT.md). Changes: [CHANGELOG.md](CHANGELOG.md). For agents and LLMs:
-[AGENTS.md](AGENTS.md), [llms.txt](llms.txt).
+The byte layout: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FORMAT.md). Changes: [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md). For agents and LLMs:
+[AGENTS.md](https://github.com/Olexan-art/recpack/blob/main/AGENTS.md), [llms.txt](https://github.com/Olexan-art/recpack/blob/main/llms.txt).
 
 ## Develop
 

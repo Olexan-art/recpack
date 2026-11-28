@@ -3,6 +3,13 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.10.1 - 2026-11-28
+
+- The package is lighter: no source maps (they pointed at `src/`, which the package does not ship); the build cleans
+  `dist` first.
+- README links are absolute, so they work on npmjs.com too.
+- Published from GitHub Actions with provenance.
+
 ## 1.10.0 - 2026-11-28 (the first public release)
 
 - The package is `@hromada/recpack` on npm (`recpack` alone was refused by npm as too close to another name). No format changes: every block, table and archive reads and writes as in 1.9.0,
@@ -17,7 +24,8 @@ is read by every later version.
 - `FormatError` has the name `FormatError` (it said `Error`).
 - `test/audit110.test.ts`: the two above, and 400 mutated archives that give the exact file back or a `FormatError`.
 - `bench/records.ts`: bytes and speed of every codec on the 200 real pages in `test/fixtures`.
-- recpack grew out of the GLLmolfar app; the README, FORMAT.md, SECURITY.md and source comments no longer refer to it.
+- recpack grew out of the GLLmolfar app; FORMAT.md, SECURITY.md and the source no longer refer to it (the README keeps one
+  line of history).
 - `llms.txt`, `AGENTS.md`; a publish workflow (started by hand only).
 
 ## Pre-public history

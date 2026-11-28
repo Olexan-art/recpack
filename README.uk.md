@@ -2,7 +2,7 @@
 
 **Колонковий формат для JSON-записів, таблиць, глибоких дельт і архівів шматками: без залежностей, байт у байт.**
 
-[English](README.md) · Українська
+[English](https://github.com/Olexan-art/recpack/blob/main/README.md) · Українська
 
 ```sh
 npm i @hromada/recpack
@@ -84,10 +84,10 @@ const { rows, cols } = unpackTable(file, { columns: ["clicks"] });              
   функції від інших; він змінює лише розмір, а не те, що повертається.
 - **Безпека**: будь-яка вада блоку, таблиці чи архіву — це `FormatError`, ніколи інший виняток; кожен декодер має
   ліміти за замовчуванням (`maxBytes`, `maxValues`, `maxRows`, `maxTotalBytes`; `extractFile` зупиняється на 20 ГіБ,
-  якщо не сказано інакше). Подробиці: [SECURITY.md](SECURITY.md).
+  якщо не сказано інакше). Подробиці: [SECURITY.md](https://github.com/Olexan-art/recpack/blob/main/SECURITY.md).
 
-Байтова схема: [FORMAT.md](FORMAT.md). Зміни: [CHANGELOG.md](CHANGELOG.md). Для агентів і LLM: [AGENTS.md](AGENTS.md),
-[llms.txt](llms.txt). Ці документи — англійською.
+Байтова схема: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FORMAT.md). Зміни: [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md). Для агентів і LLM: [AGENTS.md](https://github.com/Olexan-art/recpack/blob/main/AGENTS.md),
+[llms.txt](https://github.com/Olexan-art/recpack/blob/main/llms.txt). Ці документи — англійською.
 
 ## Розробка
 
