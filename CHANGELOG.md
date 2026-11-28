@@ -3,6 +3,13 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.10.4 - 2026-11-28
+
+- The JSON-lines codecs (1 and 2) keep `maxValues` and the 64-level nesting limit, as the column codecs do: the bytes are
+  measured before anything is parsed (records, arrays, objects and items against `maxValues`; nesting against 64), so a
+  block of a few KB of zstd that unpacks to 64 MB of tiny values is a `FormatError`, not 32 million values made first.
+- CI runs on every push to main and every pull request (and by hand).
+
 ## 1.10.3 - 2026-11-28
 
 - **CommonJS consumers resolve the package**: every export has a `default` condition beside `import` (tsx in CommonJS

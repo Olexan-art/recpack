@@ -13,7 +13,7 @@ import * as zlib from "node:zlib";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { FormatError } from "./bytes.js";
-import { decodeColumns, encodeColumns, LoneKeyError, PAGE, type Profile } from "./columns.js";
+import { decodeColumns, encodeColumns, LoneKeyError, PAGE, type Profile, MAX_DEPTH } from "./columns.js";
 
 export const CODEC = { JSON_ZSTD: 1, JSON_BROTLI: 2, COLUMNS_ZSTD: 3, COLUMNS_BROTLI: 4, COLUMNS2_ZSTD: 5, COLUMNS2_BROTLI: 6, COLUMNS2_ZSTD_DICT: 7 } as const;
 export const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
@@ -50,8 +50,30 @@ const Z = { available: HAS_ZSTD, compress: (b: Buffer) => zlib.zstdCompressSync(
   compressAsync: (b: Buffer) => zstdAsync!(b, zstdP) as Promise<Buffer>, decompressAsync: (b: Buffer, max: number) => unzstdAsync!(b, { maxOutputLength: max }) as Promise<Buffer> };
 const BR = { available: true, compress: (b: Buffer) => zlib.brotliCompressSync(b, brotliP(b.length)), decompress: (b: Buffer, max: number) => zlib.brotliDecompressSync(b, { maxOutputLength: max }),
   compressAsync: (b: Buffer) => brAsync(b, brotliP(b.length)) as Promise<Buffer>, decompressAsync: (b: Buffer, max: number) => unbrAsync(b, { maxOutputLength: max }) as Promise<Buffer> };
+/**
+ * 1.10.4: JSON lines are measured on their bytes before anything is parsed: the values they would make (records, and
+ * every array, object and comma-separated item in them) against `maxValues`, and nesting against 64 levels - the limits
+ * the column codecs keep. Parsing first would have made the values the limit is there to stop (64 MB of "0" lines are
+ * 32 million of them, from a block of a few KB).
+ */
+function checkLines(raw: Buffer, maxValues: number) {
+  let values = raw.length ? 1 : 0, depth = 0, inStr = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]!;
+    if (inStr) { if (c === 0x5c) i++; else if (c === 0x22) inStr = false; continue; } // \ skips the next byte; " ends
+    if (c === 0x22) inStr = true;
+    else if (c === 0x5b || c === 0x7b) { if (++depth > MAX_DEPTH) throw new FormatError(`nested deeper than ${MAX_DEPTH}`); values++; }
+    else if (c === 0x5d || c === 0x7d) depth--;
+    else if (c === 0x2c || c === 0x0a) values++;
+    else continue;
+    if (values > maxValues) throw new FormatError(`more than maxValues (${maxValues}) values`);
+  }
+}
 const lines = { encode: (records: unknown[]) => Buffer.from(records.map((r) => JSON.stringify(r)).join("\n"), "utf8"),
-  decode: (raw: Buffer) => { const s = raw.toString("utf8"); try { return s ? s.split("\n").map((l) => JSON.parse(l)) : []; } catch { throw new FormatError("bad JSON lines"); } } };
+  decode: (raw: Buffer, o: UnpackOptions = {}) => {
+    checkLines(raw, o.maxValues ?? MAX_BLOCK_VALUES);
+    const s = raw.toString("utf8"); try { return s ? s.split("\n").map((l) => JSON.parse(l)) : []; } catch { throw new FormatError("bad JSON lines"); }
+  } };
 const cols = (version: 1 | 2) => ({
   encode: (records: unknown[], o: PackOptions) => encodeColumns(records, { profile: o.profile ?? PAGE, table: o.table, version, normalized: o.normalized }),
   decode: (raw: Buffer, o: UnpackOptions) => decodeColumns(raw, { table: o.table, maxValues: o.maxValues ?? MAX_BLOCK_VALUES, profiles: o.profiles }).records,
