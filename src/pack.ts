@@ -77,7 +77,7 @@ const cols = (version: 1 | 2) => ({
 export const dictionaryId = (d: Buffer) => createHash("sha256").update(d).digest().subarray(0, 8).toString("hex");
 const DICTS = new Map<string, Buffer>();
 /** Makes a dictionary known to every unpack in this process (an application registers the ones it ships or receives). */
-export function registerDictionary(d: Buffer): string { const id = dictionaryId(d); DICTS.set(id, d); return id; }
+export function registerDictionary(d: Buffer): string { const id = dictionaryId(d); DICTS.set(id, Buffer.from(d)); return id; } // 1.11.1: a copy (the caller's buffer could change under packed blocks)
 /**
  * A dictionary from sample records, for many small blocks of the same kind (a site's pages, one app's events): the
  * uncompressed column layout of the samples, newest last, cut to `maxBytes` (110 KB) from the end. zstd uses it as raw

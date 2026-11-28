@@ -248,6 +248,8 @@ export function reorder<T extends Table>(cols: T, ord: number[]): T {
     // 1.11: a typed array stays one (a Float64Array came back as an Array), and a column named "__proto__" stays a
     // column (an assignment set the prototype instead)
     const a = (ArrayBuffer.isView(c) ? new (c.constructor as new (n: number) => Float64Array)(ord.length) : new Array(ord.length)) as unknown as Array<unknown>;
+    // 1.11.1: every index within this column (a ragged table's shorter column put NaN in a Float64Array, undefined in a list)
+    for (const i of ord) if (!Number.isSafeInteger(i) || i < 0 || i >= c.length) throw new RangeError(`reorder: row ${i} is not in column ${JSON.stringify(n)} (${c.length} rows)`);
     for (let k = 0; k < ord.length; k++) a[k] = c[ord[k]!];
     Object.defineProperty(o, n, { value: a, enumerable: true, writable: true, configurable: true });
   }

@@ -9,7 +9,7 @@
 // Every chunk and the whole file carry SHA-256, so a damaged archive says which chunk is damaged instead of handing
 // out a broken file. The manifest is at the end so an archive is written in one pass, chunk after chunk.
 import { closeSync, constants as FS, copyFileSync, existsSync, linkSync, lstatSync, openSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { copyFile, link, lstat, open, rename, rm, stat, unlink } from "node:fs/promises";
+import { copyFile, link, lstat, open, rename, rm, stat, unlink, type FileHandle } from "node:fs/promises";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
@@ -79,7 +79,7 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
   const fin = openSync(src, "r"), fout = openSync(part, WRITE_NEW, 0o666);
   let ok = false, storedRun = 0;
   try {
-    let pos = writeSync(fout, MAGIC);
+    let pos = writeAllSync(fout, MAGIC);
     const buf = Buffer.alloc(chunk);
     let step = 0;
     for (let off = 0; off < size; off += step) {
@@ -97,16 +97,16 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
       if (HAS_ZSTD && worth) { const z = zstd(raw); if (z.length < n * 0.95) { data = z; codec = 1; } }
       storedRun = codec ? 0 : storedRun + 1;
       const head = Buffer.alloc(5); head.writeUInt32LE(data.length + 1, 0); head[4] = codec;
-      writeSync(fout, head); writeSync(fout, data);
+      writeAllSync(fout, head); writeAllSync(fout, data);
       chunks.push({ at: pos, len: data.length, raw: n, codec, sha256: createHash("sha256").update(raw).digest("hex") });
       pos += 5 + data.length;
     }
     const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks, ...(cdc ? { cdc } : {}) };
     const mj = Buffer.from(JSON.stringify(man)), tail = Buffer.alloc(4); tail.writeUInt32LE(mj.length, 0);
-    writeSync(fout, mj); writeSync(fout, tail); writeSync(fout, MAGIC);
-    ok = true;
+    writeAllSync(fout, mj); writeAllSync(fout, tail); writeAllSync(fout, MAGIC);
     closeSync(fin); closeSync(fout);
-    renameSync(part, dest);
+    renameRetrySync(part, dest);
+    ok = true; // 1.11.1: after the rename - a rename that fails (dest a folder) leaves no part behind
     return man;
   } finally {
     if (!ok) { try { closeSync(fin); } catch { /* closed */ } try { closeSync(fout); } catch { /* closed */ } rmSync(part, { force: true }); }
@@ -158,6 +158,44 @@ function refuseLinks(...paths: string[]) {
 async function refuseLinksAsync(...paths: string[]) {
   for (const p of paths) { let link = false; try { link = (await lstat(p)).isSymbolicLink(); } catch { /* not there */ } if (link) throw new Error(`${p} is a symbolic link: not written through`); }
 }
+/**
+ * 1.11.1: the whole buffer, however many writes it takes (a write may take fewer bytes than it was given: a full disk, a
+ * network file system); a write that takes nothing is an error. Before, the rest was dropped and the file published short.
+ */
+function writeAllSync(fd: number, buf: Uint8Array): number {
+  for (let at = 0; at < buf.length;) {
+    const n = writeSync(fd, buf, at, buf.length - at);
+    if (!(n > 0)) throw new Error("a write took no bytes (is the disk full?)");
+    at += n;
+  }
+  return buf.length;
+}
+async function writeAllAsync(fh: FileHandle, buf: Uint8Array): Promise<number> {
+  for (let at = 0; at < buf.length;) {
+    const { bytesWritten } = await fh.write(buf, at, buf.length - at);
+    if (!(bytesWritten > 0)) throw new Error("a write took no bytes (is the disk full?)");
+    at += bytesWritten;
+  }
+  return buf.length;
+}
+/** 1.11.1: Windows answers EPERM, EBUSY or EACCES for a moment (a scanner, another rename): tried again, 5 x 20 ms. */
+const TRANSIENT = new Set(["EPERM", "EBUSY", "EACCES"]);
+function renameRetrySync(from: string, to: string) {
+  for (let i = 1; ; i++) {
+    try { renameSync(from, to); return; } catch (e) {
+      if (i >= 5 || !TRANSIENT.has((e as { code?: string }).code ?? "")) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+}
+async function renameRetry(from: string, to: string) {
+  for (let i = 1; ; i++) {
+    try { await rename(from, to); return; } catch (e) {
+      if (i >= 5 || !TRANSIENT.has((e as { code?: string }).code ?? "")) throw e;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+}
 /** Open a new file for writing: never one that is there already, never through a link (O_EXCL; O_NOFOLLOW where it exists). */
 const WRITE_NEW = FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | (FS.O_NOFOLLOW ?? 0);
 /** 1.11: a part of this call's own beside dest: two extractions to one path never write the same part. */
@@ -172,7 +210,7 @@ const NO_LINK = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS", "E
 function commit(part: string, dest: string, overwrite: boolean | undefined) {
   try {
     refuseLinks(dest);
-    if (overwrite) { renameSync(part, dest); return; }
+    if (overwrite) { renameRetrySync(part, dest); return; }
     try { linkSync(part, dest); } catch (e) {
       const code = (e as { code?: string }).code ?? "";
       if (code === "EEXIST") throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
@@ -185,7 +223,7 @@ function commit(part: string, dest: string, overwrite: boolean | undefined) {
 async function commitAsync(part: string, dest: string, overwrite: boolean | undefined) {
   try {
     await refuseLinksAsync(dest);
-    if (overwrite) { await rename(part, dest); return; }
+    if (overwrite) { await renameRetry(part, dest); return; }
     try { await link(part, dest); } catch (e) {
       const code = (e as { code?: string }).code ?? "";
       if (code === "EEXIST") throw new FormatError(`${dest} exists (pass overwrite to replace it)`);
@@ -262,7 +300,7 @@ export function extractFile(file: string, dest: string, o: { overwrite?: boolean
       try { raw = c.codec === 1 ? zlib.zstdDecompressSync(data, { maxOutputLength: m.chunk + 1024 }) : data; } catch { throw new FormatError(`chunk ${i}: not decompressible`); }
       if (raw.length !== c.raw || createHash("sha256").update(raw).digest("hex") !== c.sha256) throw new FormatError(`chunk ${i}: damaged`);
       whole.update(raw);
-      for (let w = 0; w < raw.length;) w += writeSync(out, raw, w);
+      writeAllSync(out, raw);
     }
     if (whole.digest("hex") !== m.sha256) throw new FormatError("the file does not match its checksum");
     ok = true;
@@ -290,7 +328,7 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
   let ok = false, storedRun = 0;
   try {
     const size = (await fin.stat()).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
-    await fout.write(MAGIC); let pos = MAGIC.length;
+    let pos = await writeAllAsync(fout, MAGIC);
     // 1.8: a pipeline - up to four chunks compress at once on the thread pool, and are written in order
     type Job = { raw: Buffer; out: Promise<{ data: Buffer; codec: 0 | 1 }> };
     const pending: Job[] = [];
@@ -298,7 +336,7 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
       const { data, codec } = await j.out;
       storedRun = codec ? 0 : storedRun + 1;
       const head = Buffer.alloc(5); head.writeUInt32LE(data.length + 1, 0); head[4] = codec;
-      await fout.write(head); await fout.write(data);
+      await writeAllAsync(fout, head); await writeAllAsync(fout, data);
       chunks.push({ at: pos, len: data.length, raw: j.raw.length, codec, sha256: createHash("sha256").update(j.raw).digest("hex") });
       pos += 5 + data.length;
     };
@@ -325,10 +363,10 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
     while (pending.length) await writeOne(pending.shift()!);
     const man: ArchiveManifest = { name, mime: o.mime ?? mimeOf(name), size, sha256: whole.digest("hex"), chunk, chunks, ...(cdc ? { cdc } : {}) };
     const mj = Buffer.from(JSON.stringify(man)), tail = Buffer.alloc(4); tail.writeUInt32LE(mj.length, 0);
-    await fout.write(Buffer.concat([mj, tail, MAGIC]));
-    ok = true;
+    await writeAllAsync(fout, Buffer.concat([mj, tail, MAGIC]));
     await fin.close(); await fout.close();
-    await rename(part, dest);
+    await renameRetry(part, dest);
+    ok = true; // 1.11.1: after the rename, as archiveFile
     return man;
   } finally {
     if (!ok) { await fin.close().catch(() => {}); await fout.close().catch(() => {}); await rm(part, { force: true }); }
@@ -352,7 +390,7 @@ export async function extractFileAsync(file: string, dest: string, o: { overwrit
       let raw: Buffer;
       try { raw = c.codec === 1 ? ((await unzstdAsync(data, { maxOutputLength: m.chunk + 1024 })) as Buffer) : data; } catch { throw new FormatError(`chunk ${i}: not decompressible`); }
       if (raw.length !== c.raw || createHash("sha256").update(raw).digest("hex") !== c.sha256) throw new FormatError(`chunk ${i}: damaged`);
-      whole.update(raw); await fout.write(raw);
+      whole.update(raw); await writeAllAsync(fout, raw);
     }
     if (whole.digest("hex") !== m.sha256) throw new FormatError("the file does not match its checksum");
     ok = true;

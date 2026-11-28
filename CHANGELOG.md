@@ -3,6 +3,22 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.11.1 - 2026-11-29
+
+- **A short write no longer publishes a short file.** `extractFileAsync` wrote each chunk once and ignored how many bytes
+  the write took: a write that took part of its buffer (a full disk, a network share) left a truncated file reported as
+  extracted. Every write in `extractFile`, `extractFileAsync`, `archiveFile` and `archiveFileAsync` now goes on until
+  the whole buffer is written; a write that takes nothing is an error, and the part is removed.
+- `archiveFile` and `archiveFileAsync` remove their part when the final rename fails (a destination that is a folder
+  left it behind).
+- With `overwrite`, the final rename is tried again on Windows' passing EPERM, EBUSY and EACCES (5 x 20 ms): parallel
+  extractions to one path failed now and then.
+- `registerDictionary` keeps a copy of the buffer: a caller changing its buffer afterwards made packed blocks unreadable.
+- `reorder` refuses (`RangeError`) a row a column does not have - a ragged table's shorter column got `NaN` in a
+  `Float64Array` or `undefined` in a list - and indexes that are not whole numbers of 0 or more.
+- One value budget in a block: a single count was also capped at 10 million, below the 20 million `maxValues` default
+  (it refused, never let through; now the budget alone decides).
+
 ## 1.11.0 - 2026-11-29
 
 - **Parallel extractions to one path.** `extractFile` and `extractFileAsync` (and `archiveFile`) write a part of their own,

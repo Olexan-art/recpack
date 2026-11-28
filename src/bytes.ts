@@ -97,6 +97,6 @@ export class Reader {
   count(): number { const n = this.vu(); this.spend(n); return n; }
   /** 1.11: what is left of the block's budget of values. */
   get remaining(): number { return Math.max(0, this.budget); }
-  spend(n: number) { this.budget -= n; if (n > 10_000_000 || this.budget < 0) throw new FormatError("count too large"); }
+  spend(n: number) { this.budget -= n; if (this.budget < 0) throw new FormatError("count too large"); } // 1.11.1: the block's budget alone (a 10 million cap per count was lower than the 20 million default)
   get left() { return this.b.length - this.p; }
 }

@@ -95,7 +95,7 @@ The byte layout: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FOR
 ## Develop
 
 ```sh
-npm ci && npm test        # 87 tests; npm run typecheck, npm run lint, npm run build
+npm ci && npm test        # 93 tests; npm run typecheck, npm run lint, npm run build
 ```
 
 Node 22.15 or later (zstd in `node:zlib`). No dependencies. recpack grew out of the GLLmolfar app's crawl store.
