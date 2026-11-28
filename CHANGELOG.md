@@ -3,6 +3,18 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.10.2 - 2026-11-28
+
+A security release - please update.
+
+- **Every value a column makes counts against the block's budget** (`maxValues`, 20 million by default). A column of one
+  repeated dictionary string costs a few bytes for any number of rows: a block of about 500 bytes could make 50 million
+  values and end the process for lack of memory, past the budget that was meant to stop exactly that. A block within
+  the budget decodes as before; the golden vectors are unchanged.
+- `applyPatch` checks a patch before using it: plain objects where they belong, lists of strings for `d` and `o`, no key
+  twice in `o`, 64 levels at most; anything else is a `FormatError` (it could throw a `TypeError` or overflow the stack).
+- A number column holds finite numbers only (`NaN` and `Infinity` are not JSON).
+
 ## 1.10.1 - 2026-11-28
 
 - The package is lighter: no source maps (they pointed at `src/`, which the package does not ship); the build cleans

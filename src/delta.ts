@@ -10,6 +10,7 @@
 // A patch is a plain JSON object, so a batch of patches packs through columns like any records (unchanged keys are
 // simply absent: a page with nothing new is an empty object and costs a few bits).
 import { createHash } from "node:crypto";
+import { FormatError } from "./bytes.js";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 type Obj = { [k: string]: Json };
@@ -67,20 +68,37 @@ function diff(p: Obj, c: Obj, deep: number): Patch {
  * from `prev` are `prev`'s own (not copied: a crawl read whole spent half its time copying them); copy the result
  * before changing anything inside it.
  */
-export function applyPatch(prev: object, pt: Patch): Obj {
+export function applyPatch(prev: object, pt: Patch): Obj { return applyAt(prev, pt, 0); }
+
+/** 1.10.2: a patch from elsewhere is checked before it is used: its shape, its order without repeats, 64 levels at most. */
+function checkPatch(pt: unknown, depth: number): asserts pt is Patch {
+  const bad = (why: string): never => { throw new FormatError("bad patch: " + why); };
+  if (depth > 64) bad("nested deeper than 64");
+  if (!isObj(pt)) bad("not an object");
+  const x = pt as Record<string, unknown>;
+  if (x.s !== undefined && !isObj(x.s)) bad("s");
+  if (x.n !== undefined && (!isObj(x.n) || !Object.values(x.n).every(isObj))) bad("n");
+  if (x.a !== undefined && (!isObj(x.a) || !Object.values(x.a).every(isObj))) bad("a");
+  for (const f of ["d", "o"] as const) if (x[f] !== undefined && (!Array.isArray(x[f]) || !(x[f] as unknown[]).every((k) => typeof k === "string"))) bad(f);
+  if (Array.isArray(x.o) && new Set(x.o).size !== x.o.length) bad("o repeats a key");
+}
+
+function applyAt(prev: object, pt: Patch, depth: number): Obj {
+  checkPatch(pt, depth);
+  if (!isObj(prev)) throw new FormatError("patch does not fit its record");
   const p = prev as Obj, gone = new Set(pt.d ?? []), s = pt.s ?? {}, n = pt.n ?? {}, a = pt.a ?? {};
   const keys = pt.o ?? Object.keys(p).filter((k) => !gone.has(k)).concat(Object.keys(s).filter((k) => !Object.hasOwn(p, k)));
   const out: Obj = {};
   for (const k of keys) {
     if (Object.hasOwn(s, k)) put(out, k, s[k]!);
-    else if (Object.hasOwn(n, k)) { const was = p[k]; if (!isObj(was)) throw new Error("patch does not fit its record: " + k); put(out, k, applyPatch(was, n[k]!)); }
+    else if (Object.hasOwn(n, k)) { const was = p[k]; if (!isObj(was)) throw new FormatError("patch does not fit its record: " + k); put(out, k, applyAt(was, n[k]!, depth + 1)); }
     else if (Object.hasOwn(a, k)) {
       const was = p[k], x = a[k]!;
-      if (!Array.isArray(was) || !Number.isSafeInteger(x.p) || !Number.isSafeInteger(x.s) || x.p < 0 || x.s < 0 || !Array.isArray(x.m) || x.p + x.s > was.length) throw new Error("patch does not fit its record: " + k);
+      if (!Array.isArray(was) || !Number.isSafeInteger(x.p) || !Number.isSafeInteger(x.s) || x.p < 0 || x.s < 0 || !Array.isArray(x.m) || x.p + x.s > was.length) throw new FormatError("patch does not fit its record: " + k);
       put(out, k, [...was.slice(0, x.p), ...x.m, ...was.slice(was.length - x.s)]);
     }
     else if (Object.hasOwn(p, k) && !gone.has(k)) put(out, k, p[k]!);
-    else throw new Error("patch does not fit its record: " + k);
+    else throw new FormatError("patch does not fit its record: " + k);
   }
   return out;
 }

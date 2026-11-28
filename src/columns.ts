@@ -217,6 +217,10 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
 
 function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null, ctx: Ctx, noDerive: boolean): Json[] {
   if (!n) return [];
+  // 1.10.2: every value a column makes counts against the block's budget (maxValues). A column of one repeated
+  // dictionary string costs a few bytes whatever its length: 500 such columns of 100,000 rows made 50 million values
+  // from a block of about 500 bytes, past the budget that was meant to stop exactly that
+  r.spend(n);
   const t = r.u8(), out: Json[] = new Array(n);
   const urlOf = (id: number): string => {
     const s = id < ctx.table.length ? ctx.table[id] : ctx.localList[id - ctx.table.length];
@@ -240,7 +244,7 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
     case T.JSON: { const v = JSON.parse(r.str()); if (!Array.isArray(v) || v.length !== n) throw new FormatError("bad json column"); return v; }
     case T.BOOL: { const b = r.bits(n); for (let i = 0; i < n; i++) out[i] = !!b[i]; return out; }
     case T.INT: for (let i = 0; i < n; i++) out[i] = r.vs(); return out;
-    case T.NUM: for (let i = 0; i < n; i++) out[i] = Number(r.str()); return out;
+    case T.NUM: for (let i = 0; i < n; i++) { const v = Number(r.str()); if (!Number.isFinite(v)) throw new FormatError("bad number"); out[i] = v; } return out;
     case T.ISO: { let p = 0; for (let i = 0; i < n; i++) { p += r.vs(); out[i] = new Date(p).toISOString(); } return out; }
     case T.RELDATE: {
       const base = ctx.profile.timeBase; if (!base) throw new FormatError("no time base");
