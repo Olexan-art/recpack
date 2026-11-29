@@ -7,7 +7,7 @@
 [![node](https://img.shields.io/badge/node-%E2%89%A522.15-brightgreen)](https://github.com/Olexan-art/recpack/blob/main/package.json)
 [![deps](https://img.shields.io/badge/dependencies-0-brightgreen)](https://github.com/Olexan-art/recpack/blob/main/package.json)
 
-English · [Українська](https://github.com/Olexan-art/recpack/blob/main/README.uk.md)
+English · [Українська](https://github.com/Olexan-art/recpack/blob/main/README.uk.md) · [Docs and examples](https://hromada.pages.dev/recpack/)
 
 ```sh
 npm i @hromada/recpack
