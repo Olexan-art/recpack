@@ -3,7 +3,7 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
-## 1.12.0 - unreleased
+## 1.12.0 - 2026-11-29
 
 Speed, the same bytes. Measured on the 200 real pages in test/fixtures (Node 22, Windows, best of several runs):
 
