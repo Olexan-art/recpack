@@ -32,6 +32,9 @@ const file = packTable({ day: days, page: pages, clicks }, { delta: ["day"] }); 
 const { rows, cols } = unpackTable(file, { columns: ["clicks"] });                // only what you ask for
 ```
 
+**Examples you can run:** [examples/](examples/) - JSON logs shrunk, a daily history kept as patches, one column of a
+100 000-row table read alone, a checked backup; each a whole program of about 20 lines (`node examples/01-shrink-json.mjs`).
+
 ## Benchmarks
 
 Records: 200 real crawled web pages (`test/fixtures/pages-200.jsonl.gz`), batches of 50, every block checked
@@ -95,7 +98,7 @@ The byte layout: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FOR
 ## Develop
 
 ```sh
-npm ci && npm test        # 97 tests; npm run typecheck, npm run lint, npm run build
+npm ci && npm test        # 101 tests; npm run typecheck, npm run lint, npm run build
 ```
 
 Node 22.15 or later (zstd in `node:zlib`). No dependencies. recpack grew out of the GLLmolfar app's crawl store.
