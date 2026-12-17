@@ -110,7 +110,7 @@ const OBJECT_PROTO = Object.prototype;
  * (not -0), strings, booleans, null; no undefined, function or symbol value, no hole, no toJSON, no Date, Map or class
  * instance. Past the nesting limit it says false and the copy decides (a cycle throws there, deep values are refused).
  */
-function jsonExact(v: unknown, d: number): boolean {
+export function jsonExact(v: unknown, d: number): boolean {
   switch (typeof v) {
     case "string": case "boolean": return true;
     case "number": return Number.isFinite(v) && !Object.is(v, -0);
@@ -151,8 +151,9 @@ interface Ctx { table: string[]; tableMap: Map<string, number>; local: Map<strin
 
 const isPlain = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const URL_RE = /^https?:\/\//;
-const HEX_RE = /^(?:[0-9a-f]{2}){4,}$/;
-const B64_RE = /^[A-Za-z0-9+/]{16,}={0,2}$/;
+// 1.13: by length and one class (the repeated groups ran out of the regex engine's stack on strings of millions of characters)
+const isHex = (s: string) => s.length >= 8 && s.length % 2 === 0 && !/[^0-9a-f]/.test(s);
+const isB64 = (s: string) => s.length >= 16 && s.length % 4 === 0 && s[15] !== "=" && !/[^A-Za-z0-9+/=]/.test(s);
 const ISO_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 /** Sets a key as an own property, "__proto__" included (a plain assignment would change the object's prototype). */
 const put = (o: Obj, k: string, v: Json) => { if (k === "__proto__") Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); else o[k] = v; };
@@ -170,6 +171,28 @@ function unionKeys(shapes: string[][], top: boolean, ctx: Ctx): string[] {
   return out;
 }
 
+/**
+ * 1.13: the rows that hold a key, in order, found through the shapes that have it. A pass over every row for every key
+ * made a batch of N records with N different keys cost N x N - and a small hostile block held the process for half a minute.
+ */
+function keyRows(shapes: string[][], ids: number[], n: number): (k: string) => number[] {
+  const all = Array.from({ length: n }, (_, i) => i);
+  if (shapes.length < 2) return () => all;
+  const rows: number[][] = shapes.map(() => []);
+  for (let i = 0; i < n; i++) rows[ids[i]!]!.push(i);
+  const having = new Map<string, number[]>();
+  shapes.forEach((s, id) => { if (rows[id]!.length) for (const k of new Set(s)) { const l = having.get(k); if (l) l.push(id); else having.set(k, [id]); } });
+  return (k) => {
+    const l = having.get(k) ?? [];
+    if (l.length === 1) return rows[l[0]!]!;
+    if (l.length === shapes.length) return all;
+    let total = 0; for (const id of l) total += rows[id]!.length;
+    // many rows: one pass over all of them; few: their lists put together and sorted
+    if (total * 8 > n) { const on = new Uint8Array(shapes.length); for (const id of l) on[id] = 1; return all.filter((i) => on[ids[i]!]); }
+    return l.flatMap((id) => rows[id]!).sort((a, b) => a - b);
+  };
+}
+
 function encObj(w: Writer, objs: Obj[], path: string, roots: (Obj | null)[] | null, ctx: Ctx) {
   const top = path === "";
   const shapeId = new Map<string, number>(), shapes: string[][] = [], ids = new Array<number>(objs.length);
@@ -182,10 +205,10 @@ function encObj(w: Writer, objs: Obj[], path: string, roots: (Obj | null)[] | nu
   w.vu(shapes.length);
   for (const s of shapes) { w.vu(s.length); for (const k of s) w.str(k); }
   if (shapes.length > 1) for (const id of ids) w.vu(id);
-  const sets = shapes.map((s) => new Set(s));
+  const rowsOf = keyRows(shapes, ids, objs.length);
   for (const k of unionKeys(shapes, top, ctx)) {
     const vals: Json[] = [], rs: (Obj | null)[] = [];
-    for (let i = 0; i < objs.length; i++) if (sets[ids[i]!]!.has(k)) { vals.push(objs[i]![k]!); rs.push(top ? objs[i]! : roots ? roots[i]! : null); }
+    for (const i of rowsOf(k)) { vals.push(objs[i]![k]!); rs.push(top ? objs[i]! : roots ? roots[i]! : null); }
     encCol(w, vals, top ? k : path + "." + k, top || roots ? rs : null, ctx, false);
   }
 }
@@ -197,11 +220,10 @@ function decObj(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
   if (!ns && n) throw new FormatError("no shape");
   const ids = new Array<number>(n).fill(0);
   if (ns > 1) for (let i = 0; i < n; i++) { ids[i] = r.vu(); if (ids[i]! >= ns) throw new FormatError("bad shape"); }
-  const sets = shapes.map((s) => new Set(s));
+  const rowsOf = keyRows(shapes, ids, n);
   const tmp: Obj[] = new Array(n); for (let i = 0; i < n; i++) tmp[i] = {};
   for (const k of unionKeys(shapes, top, ctx)) {
-    const idx: number[] = [], rs: (Obj | null)[] = [];
-    for (let i = 0; i < n; i++) if (sets[ids[i]!]!.has(k)) { idx.push(i); rs.push(top ? tmp[i]! : roots ? roots[i]! : null); }
+    const idx = rowsOf(k), rs = idx.map((i) => (top ? tmp[i]! : roots ? roots[i]! : null));
     const vals = decCol(r, idx.length, top ? k : path + "." + k, top || roots ? rs : null, ctx, false);
     for (let j = 0; j < idx.length; j++) put(tmp[idx[j]!]!, k, vals[j]!);
   }
@@ -239,7 +261,7 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
   if (allStr) {
     const ss = vals as string[];
     if (ss.some((s) => LONE_SURROGATE.test(s))) { w.u8(T.JSON); w.str(JSON.stringify(vals)); return; }
-    if (ss.every((s) => ISO_RE.test(s) && new Date(Date.parse(s)).toISOString() === s) && isoSteps(ss)) {
+    if (ss.every((s) => ISO_RE.test(s) && !Number.isNaN(Date.parse(s)) && new Date(Date.parse(s)).toISOString() === s) && isoSteps(ss)) {
       w.u8(T.ISO); let p = 0; for (const s of ss) { const m = Date.parse(s); w.vs(m - p); p = m; } return;
     }
     const base = ctx.profile.timeBase;
@@ -251,8 +273,8 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
       if (d.every((x) => x !== null && Number.isSafeInteger(x) && Math.abs(x) <= ZIGZAG_MAX)) { w.u8(T.RELDATE); for (const x of d) w.vs(x as number); return; }
     }
     if (ss.every((s) => URL_RE.test(s))) { w.u8(T.URL); for (const s of ss) w.vu(urlId(ctx, s)); return; }
-    if (ss.every((s) => HEX_RE.test(s))) { w.u8(T.HEX); for (const s of ss) w.bytes(Buffer.from(s, "hex")); return; }
-    if (ss.every((s) => B64_RE.test(s) && Buffer.from(s, "base64").toString("base64") === s)) { w.u8(T.B64); for (const s of ss) w.bytes(Buffer.from(s, "base64")); return; }
+    if (ss.every((s) => isHex(s))) { w.u8(T.HEX); for (const s of ss) w.bytes(Buffer.from(s, "hex")); return; }
+    if (ss.every((s) => isB64(s) && Buffer.from(s, "base64").toString("base64") === s)) { w.u8(T.B64); for (const s of ss) w.bytes(Buffer.from(s, "base64")); return; }
     const uniq = new Map<string, number>(); for (const s of ss) if (!uniq.has(s)) uniq.set(s, uniq.size);
     if (n >= 4 && uniq.size * 2 <= n) { w.u8(T.SDICT); w.vu(uniq.size); for (const s of uniq.keys()) w.str(s); if (uniq.size > 1) for (const s of ss) w.vu(uniq.get(s)!); return; }
     w.u8(T.STR); for (const s of ss) w.str(s); return;

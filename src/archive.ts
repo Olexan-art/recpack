@@ -76,7 +76,7 @@ export function archiveFile(src: string, dest: string, o: { name?: string; mime?
   const size = statSync(src).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
   // 1.5: written beside and renamed at the end, as extraction is: a crash or an error never leaves half an archive
   const part = partOf(dest); // 1.11: a part of its own (two calls to one dest never write one part)
-  const fin = openSync(src, "r"), fout = openSync(part, WRITE_NEW, 0o666);
+  const [fin, fout] = openPair(src, part);
   let ok = false, storedRun = 0;
   try {
     let pos = writeAllSync(fout, MAGIC);
@@ -198,6 +198,15 @@ async function renameRetry(from: string, to: string) {
 }
 /** Open a new file for writing: never one that is there already, never through a link (O_EXCL; O_NOFOLLOW where it exists). */
 const WRITE_NEW = FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | (FS.O_NOFOLLOW ?? 0);
+/** 1.13: the source and the part, both open or neither (a missing destination folder left the source open on every try). */
+function openPair(src: string, part: string): [number, number] {
+  const from = openSync(src, "r");
+  try { return [from, openSync(part, WRITE_NEW, 0o666)]; } catch (e) { closeSync(from); throw e; }
+}
+async function openPairAsync(src: string, part: string): Promise<[FileHandle, FileHandle]> {
+  const from = await open(src, "r");
+  try { return [from, await open(part, WRITE_NEW, 0o666)]; } catch (e) { await from.close().catch(() => {}); throw e; }
+}
 /** 1.11: a part of this call's own beside dest: two extractions to one path never write the same part. */
 const partOf = (dest: string) => `${dest}.${process.pid}.${randomBytes(6).toString("hex")}.part`;
 /** The links a hard link cannot be made on (FAT, some network shares): a copy that refuses an existing file instead. */
@@ -289,7 +298,7 @@ export function extractFile(file: string, dest: string, o: { overwrite?: boolean
   const part = partOf(dest);
   const m = withinLimit(archiveInfo(file), o.maxBytes);
   refuseLinks(dest);
-  const fd = openSync(file, "r"), out = openSync(part, WRITE_NEW, 0o666), whole = createHash("sha256");
+  const [fd, out] = openPair(file, part), whole = createHash("sha256");
   let ok = false;
   try {
     for (const [i, c] of m.chunks.entries()) {
@@ -324,7 +333,7 @@ export async function archiveFileAsync(src: string, dest: string, o: { name?: st
   const cdc = o.cdc ? cdcOf(o.cdc) : null;
   const chunk = cdc ? cdc.max : o.chunk ?? ARCHIVE_CHUNK, name = o.name ?? basename(src);
   if (!Number.isSafeInteger(chunk) || chunk < 1 || chunk > MAX_ARCHIVE_CHUNK) throw new RangeError(`chunk ${chunk}: 1 byte to ${MAX_ARCHIVE_CHUNK}`);
-  const fin = await open(src, "r"), part = partOf(dest), fout = await open(part, WRITE_NEW, 0o666);
+  const part = partOf(dest), [fin, fout] = await openPairAsync(src, part);
   let ok = false, storedRun = 0;
   try {
     const size = (await fin.stat()).size, whole = createHash("sha256"), chunks: ArchiveChunk[] = [];
@@ -382,7 +391,7 @@ export async function extractFileAsync(file: string, dest: string, o: { overwrit
   const m = withinLimit(await archiveInfoAsync(file), o.maxBytes);
   const part = partOf(dest);
   await refuseLinksAsync(dest);
-  const fin = await open(file, "r"), fout = await open(part, WRITE_NEW, 0o666), whole = createHash("sha256");
+  const [fin, fout] = await openPairAsync(file, part), whole = createHash("sha256");
   let ok = false;
   const readAt = async (len: number, at: number) => { const b = Buffer.alloc(len); let got = 0; while (got < len) { const { bytesRead } = await fin.read(b, got, len - got, at + got); if (!bytesRead) throw new FormatError("archive is shorter than its manifest says"); got += bytesRead; } return b; };
   try {

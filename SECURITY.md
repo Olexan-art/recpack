@@ -10,6 +10,7 @@ Blocks, tables and archives may come from another computer or from a damaged dis
 | Input | Guarantee |
 |---|---|
 | Any bytes given to `unpack`, `decodeColumns`, `unpackTable` | A result or a `FormatError`; never another exception, never a hang |
+| A block or table cut short, or with a bit flipped on a disk | A `FormatError`: the zstd frame must be whole, and carries a checksum (written since 1.13; older blocks have none, and a flipped bit in one may read as other data) |
 | A block that inflates without end | Refused past `maxBytes` (64 MiB by default) |
 | A block that makes millions of values from a few bytes | Refused past `maxValues` (20 million by default) |
 | Nesting deeper than 64 | Refused, in every codec and in values kept as JSON text (1.11); `pack` refuses such records with a `RangeError` |
@@ -31,6 +32,7 @@ decoder; `test/p0.test.ts` holds a test for each fixed weakness.
   signature or a secure channel around it (for example an encrypted, authenticated link such as hromada).
 - The delta digests (`digests`, `patchByDigests`) are 4 bytes a group: an accidental match is unlikely, a deliberate one
   is easy. Do not use them where an attacker chooses the records.
+- The checksum is for accidents, not attackers: anyone who changes a block can write a matching one.
 - Decoding is synchronous: a large block blocks the thread for as long as it takes. Use a worker for large inputs.
 
 ## Reporting a vulnerability

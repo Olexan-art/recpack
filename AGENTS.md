@@ -17,7 +17,8 @@ const p = patch(oldObj, newObj, { deep: true }); const again = applyPatch(oldObj
 
 ## Recipes
 
-**Store 1M JSON records small:** batch them (1000-50 000 per block), `pack` each batch, write `codec` (1 byte) and
+**Store 1M JSON records small:** batch them (1000-10 000 per block, each under 64 MB of JSON: `unpack`
+refuses a larger block unless it is given `maxBytes`), `pack` each batch, write `codec` (1 byte) and
 `bytes` with a length prefix, or keep them in a database column pair. Read with `unpack({ codec, bytes })`. Records that
 share a structure (same keys) shrink most; sort them by a key that repeats (site, day) first.
 
@@ -39,6 +40,7 @@ the chunks around it (compare `archiveInfo(dest).chunks[i].sha256`).
 - **Packing one record per block.** Batches of at least a few dozen records; one record compresses badly.
 - **Untrusted input without limits.** `unpack(b, { maxBytes, maxValues })`, `unpackTable(b, { maxRows, maxTotalBytes })`,
   and `extractFile(..., { maxBytes })` lower than its 20 GiB default when you know the size to expect.
+- **Changing a record after `patch(prev, cur)`** and before the patch is packed: the patch holds `cur`'s own values (1.13).
 - **Catching the wrong error.** Bad input is always `FormatError` (with `cause`); anything else is a bug - report it.
 - **Columns of different lengths** need `{ ragged: true }` in `packTable`.
 - **Expecting encryption.** recpack neither encrypts nor signs.

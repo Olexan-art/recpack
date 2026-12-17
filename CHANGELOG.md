@@ -3,6 +3,28 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.13.0 - unreleased
+
+Fixes from a review, each with a test that fails without it. The format is the same: older versions read what this one
+writes, and this one reads everything older.
+
+- **A string in the form of an ISO time that is no date (`0000-00-00T00:00:00.000Z`, month 13) made `pack` throw**
+  "Invalid time value". It packs as a string.
+- **A JSON-lines block (codec 1) cut short unpacked to fewer records, or none, with no error.** Node returns what a cut
+  zstd frame holds so far. Every zstd codec and table column now has to be one whole frame, else `FormatError`.
+- **Blocks and tables carry zstd's checksum** (4 bytes a frame). A flipped bit in a stored block came back as other data in
+  4 of 10 cases; it is a `FormatError` now. Compressed bytes therefore differ from 1.12's; the layouts inside do not.
+- **Records that each have keys of their own took time with the square of their number**, packing and unpacking: 20 000
+  of them, 9 s and 13 s -> under 0.1 s each. A 200 KB hostile block held the process for half a minute.
+- **Hex and base64 strings of millions of characters** (an image inside a record) made `pack` throw "Maximum call stack
+  size exceeded".
+- **`patch` is about four times faster** on page records: no copy of what is JSON already, and values compared in place
+  instead of written out. The patch now holds the new record's own values, not copies: pack it before changing the record.
+- **`orderBy` is about 2.5 times faster** on whole numbers in a small range (ids, days). The same order.
+- `unpack`, `unpackTable`, `isTable` and their async forms take any `Uint8Array` (a blob from `node:sqlite`), read in place.
+- `archiveFile` and `extractFile` (and async) close the source when the destination cannot be opened.
+- Docs: a block to be read with the default limits holds under 64 MB of JSON; `typed` tables do not take less memory.
+
 ## 1.12.0 - 2026-11-29
 
 Speed, the same bytes. Measured on the 200 real pages in test/fixtures (Node 22, Windows, best of several runs):
