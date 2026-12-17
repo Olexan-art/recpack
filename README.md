@@ -35,6 +35,16 @@ const { rows, cols } = unpackTable(file, { columns: ["clicks"] });              
 **Examples you can run:** [examples/](examples/) - JSON logs shrunk, a daily history kept as patches, one column of a
 100 000-row table read alone, a checked backup; each a whole program of about 20 lines (`node examples/01-shrink-json.mjs`).
 
+## New in 1.13
+
+- **A damaged or cut block is an error, never wrong data**: every compressed frame must be whole and carries a checksum.
+  A date that only looks like one no longer throws.
+- **Faster where it was slow**: varied keys take linear time instead of quadratic, `patch` is about 5 times faster,
+  `orderBy` 2.5 times; a hostile block that took 31 s is refused in 0.1 s.
+- `unpack` and the rest take any `Uint8Array`.
+
+Blocks made by 1.12 and 1.13 read the same both ways. Everything in [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md).
+
 ## Benchmarks
 
 Records: 200 real crawled web pages (`test/fixtures/pages-200.jsonl.gz`), batches of 50, every block checked
