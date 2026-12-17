@@ -57,6 +57,27 @@ export function scanJson(raw: Uint8Array, maxValues: number, maxDepth: number): 
   return values;
 }
 
+/** 1.13: the same memory as a Buffer (node:sqlite gives a blob as a plain Uint8Array), never a copy. */
+export const asBuffer = (b: Uint8Array): Buffer => (Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength));
+/**
+ * 1.13: one whole zstd frame and nothing after it, told from its block headers (RFC 8878). Node gives what a cut frame
+ * holds so far instead of an error: a JSON-lines block cut short came back as fewer records, or none, and no error.
+ */
+export function wholeFrame(b: Buffer): Buffer {
+  const cut = () => new FormatError("not a whole zstd frame (cut short?)");
+  if (b.length < 6 || b.readUInt32LE(0) !== 0xfd2fb528) throw cut();
+  const d = b[4]!, fcs = d >> 6, single = (d >> 5) & 1;
+  let p = 5 + (single ? 0 : 1) + [0, 1, 2, 4][d & 3]! + (fcs ? 1 << fcs : single);
+  for (;;) {
+    if (p + 3 > b.length) throw cut();
+    const h = b[p]! | (b[p + 1]! << 8) | (b[p + 2]! << 16), rle = ((h >> 1) & 3) === 1;
+    p += 3 + (rle ? 1 : h >>> 3);
+    if (h & 1) break;
+  }
+  if (p + ((d >> 2) & 1 ? 4 : 0) !== b.length) throw cut();
+  return b;
+}
+
 export class Reader {
   p = 0;
   constructor(private b: Buffer, budget = 20_000_000) { this.budget = budget; }

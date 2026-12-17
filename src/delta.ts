@@ -11,6 +11,7 @@
 // simply absent: a page with nothing new is an empty object and costs a few bits).
 import { createHash } from "node:crypto";
 import { FormatError } from "./bytes.js";
+import { jsonExact } from "./columns.js";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 type Obj = { [k: string]: Json };
@@ -23,15 +24,26 @@ type Obj = { [k: string]: Json };
 export interface Patch { s?: Obj; d?: string[]; o?: string[]; n?: Record<string, Patch>; a?: Record<string, { p: number; s: number; m: Json[] }> }
 
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
-const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** The same JSON text, key order included, told value by value (1.13: it wrote both sides out to compare them). */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameJson(x, b[i]));
+  const x = Object.keys(a), y = Object.keys(b);
+  return x.length === y.length && x.every((k, i) => k === y[i] && sameJson((a as Obj)[k], (b as Obj)[k]));
+}
+/** JSON already: as it is; anything the copy would change (undefined, -0, Date, toJSON): the copy. */
+const asJson = (v: object): Obj => (jsonExact(v, 0) ? v : JSON.parse(JSON.stringify(v))) as Obj;
 /** 1.7.1: an own property, "__proto__" included, in any record of the patch (n and a too) */
 const setOwn = <T>(o: Record<string, T>, k: string, v: T) => { Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); };
 const put = (o: Obj, k: string, v: Json) => { if (k === "__proto__") Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); else o[k] = v; };
 
-/** What changed from `prev` to `cur` (both plain objects, compared in their JSON form). */
+/**
+ * What changed from `prev` to `cur` (both plain objects, compared in their JSON form). 1.13: the patch holds `cur`'s own
+ * values where they are JSON already, not copies - pack it, or copy it, before changing `cur`.
+ */
 export function patch(prev: object, cur: object, opts: { deep?: boolean } = {}): Patch {
-  const p = JSON.parse(JSON.stringify(prev)) as Obj, c = JSON.parse(JSON.stringify(cur)) as Obj;
-  return diff(p, c, opts.deep ? 2 : 0);
+  return diff(asJson(prev), asJson(cur), opts.deep ? 2 : 0);
 }
 /** The patch of two JSON objects; `deep` levels of objects and arrays inside get patches of their own when that is smaller. */
 function diff(p: Obj, c: Obj, deep: number): Patch {

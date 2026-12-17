@@ -5,9 +5,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { zstdDecompressSync } from "node:zlib";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decodeColumns, encodeColumns, extractFile, packTable, PAGE, unpack, unpackTable } from "../src/index.js";
+import { Reader } from "../src/bytes.js";
 import { INPUT, TABLE, TABLE_OPTS } from "./vectors/input.js";
 
 const dir = fileURLToPath(new URL("./vectors/", import.meta.url));
@@ -34,11 +36,19 @@ test("column batch v2 (1.4): written byte for byte, read back, and refused under
   assert.throws(() => decodeColumns(bin(v.columnsV2Shared), { table: [table[1], table[0]] }));
 });
 
-test("a table: written byte for byte as stored, and read back", () => {
+/** A table file taken apart: its header, then each column's bytes before compression (hex). */
+function layoutOf(file: Buffer): string[] {
+  const r = new Reader(file.subarray(4)), out = [r.bytes().toString("utf8")];
+  while (r.left) out.push(zstdDecompressSync(r.bytes()).toString("hex"));
+  return out;
+}
+
+test("a table: its layout written byte for byte as stored, and read back", () => {
   const back = unpackTable(bin(v.table));
   assert.deepEqual(back.extra, TABLE_OPTS.extra);
   for (const [k, col] of Object.entries(TABLE)) assert.ok(col.every((x, i) => Object.is(x, back.cols[k][i])), k);
-  assert.ok(packTable(TABLE, TABLE_OPTS).equals(bin(v.table)), "zstd level 3 of the same bytes: the same frame on this build");
+  // 1.13: the frames carry a checksum now (a zstd option every reader knows), so the layout is compared: header and column bodies
+  assert.deepEqual(layoutOf(packTable(TABLE, TABLE_OPTS)), layoutOf(bin(v.table)));
 });
 
 test("an archive written by 1.3.0 extracts to its file", (t) => {

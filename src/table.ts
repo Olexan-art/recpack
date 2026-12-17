@@ -14,7 +14,7 @@
 // The caller chooses the row order; a table sorted by its key compresses best (a page's days next to each other).
 import zlib from "node:zlib";
 import { promisify } from "node:util";
-import { FormatError, Reader, Writer } from "./bytes.js";
+import { asBuffer, FormatError, Reader, wholeFrame, Writer } from "./bytes.js";
 
 /** 1.8: a column may also hold booleans, and nulls among numbers, strings or booleans. */
 export type Column = ArrayLike<number> | string[] | ReadonlyArray<number | string | boolean | null>;
@@ -33,7 +33,9 @@ type ColMeta = { name: string; kind: "int" | "dec" | "f64" | "str" | "bool"; n?:
 type Meta = { rows: number; cols: ColMeta[]; extra?: unknown };
 
 const MAGIC = Buffer.from("RPT1");
-const zstd = (b: Buffer, level: number) => zlib.zstdCompressSync(b, { params: { [zlib.constants.ZSTD_c_compressionLevel]: level } });
+// 1.13: each frame with its checksum, as in pack.ts
+const zstdP = (level: number) => ({ params: { [zlib.constants.ZSTD_c_compressionLevel]: level, [zlib.constants.ZSTD_c_checksumFlag]: 1 } });
+const zstd = (b: Buffer, level: number) => zlib.zstdCompressSync(b, zstdP(level));
 
 const ZZ = 2 ** 52;
 /** A lone surrogate (String.prototype.isWellFormed, which older TypeScript targets do not declare). */
@@ -106,7 +108,7 @@ export function packTable(cols: Table, opts: TableOptions = {}): Buffer {
 /** 1.6: packTable with the columns compressed in parallel on zlib's thread pool (the same columns; an async zstd frame omits the content size, so the bytes may differ). */
 export async function packTableAsync(cols: Table, opts: TableOptions = {}): Promise<Buffer> {
   const { header, raws } = layoutTable(cols, opts), level = opts.level ?? 9;
-  return assemble(header, await Promise.all(raws.map((b) => zstdAsync(b, { params: { [zlib.constants.ZSTD_c_compressionLevel]: level } }) as Promise<Buffer>)));
+  return assemble(header, await Promise.all(raws.map((b) => zstdAsync(b, zstdP(level)) as Promise<Buffer>)));
 }
 
 /** 1.11: what a column comes back as - a Float64Array with `typed` (numbers without nulls), else a list that may hold nulls. */
@@ -117,10 +119,11 @@ export type UnpackedTable = { rows: number; cols: Record<string, Float64Array | 
  * rather than taking the memory. Unknown kinds, short columns and trailing bytes are a FormatError.
  */
 /** 1.5: what one table may make: rows a column (100 million), bytes a column once inflated (512 MiB), columns (10 000). */
-export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (no boxing: a third of the memory on large tables) */ typed?: boolean; /** 1.11: cells all decoded columns together may make (200 million): a bool column or a column of nulls takes a bit a row, so maxTotalBytes alone let 2 GiB make 16 billion of them */ maxCells?: number }
+export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (for code that wants one; a list of plain numbers takes about as much memory) */ typed?: boolean; /** 1.11: cells all decoded columns together may make (200 million): a bool column or a column of nulls takes a bit a row, so maxTotalBytes alone let 2 GiB make 16 billion of them */ maxCells?: number }
 type Limits = { maxRows: number; maxBytes: number; total: number; cells: number; only: Set<string> | null; typed?: boolean };
 /** The header, each column's packed bytes and the limits: nothing inflated yet. */
-function readTable(buf: Buffer, opts: number | UnpackTableOptions): { meta: Meta; packed: Buffer[]; L: Limits } {
+function readTable(bytes: Uint8Array, opts: number | UnpackTableOptions): { meta: Meta; packed: Buffer[]; L: Limits } {
+  const buf = asBuffer(bytes);
   const o = typeof opts === "number" ? { maxRows: opts } : opts;
   const L: Limits = { maxRows: o.maxRows ?? 100_000_000, typed: !!o.typed, maxBytes: o.maxBytes ?? 512 * 1024 * 1024, total: o.maxTotalBytes ?? 2 * 1024 * 1024 * 1024, cells: o.maxCells ?? 200_000_000, only: o.columns ? new Set(o.columns) : null };
   const maxColumns = o.maxColumns ?? 10_000;
@@ -139,15 +142,15 @@ function readTable(buf: Buffer, opts: number | UnpackTableOptions): { meta: Meta
   return { meta, packed, L };
 }
 const wanted = (L: Limits, c: ColMeta) => !L.only || L.only.has(c?.name);
-export function unpackTable(buf: Buffer, opts: number | UnpackTableOptions = {}): UnpackedTable {
+export function unpackTable(buf: Uint8Array, opts: number | UnpackTableOptions = {}): UnpackedTable {
   const { meta, packed, L } = readTable(buf, opts);
   return decodeTable(meta, L, (i, c) => {
-    try { return zlib.zstdDecompressSync(packed[i]!, { maxOutputLength: Math.min(L.maxBytes, Math.max(L.total, 1)) }); }
+    try { return zlib.zstdDecompressSync(wholeFrame(packed[i]!), { maxOutputLength: Math.min(L.maxBytes, Math.max(L.total, 1)) }); }
     catch { throw new FormatError(`column ${c.name}: cannot decompress (or larger than maxBytes)`); }
   });
 }
 /** 1.6: unpackTable with the columns inflated in parallel on zlib's thread pool (the same limits and checks). */
-export async function unpackTableAsync(buf: Buffer, opts: UnpackTableOptions = {}): Promise<UnpackedTable> {
+export async function unpackTableAsync(buf: Uint8Array, opts: UnpackTableOptions = {}): Promise<UnpackedTable> {
   const { meta, packed, L } = readTable(buf, opts);
   const max = Math.min(L.maxBytes, Math.max(L.total, 1));
   // 1.7.1: four columns at a time, the total budget checked as each one lands (all at once could hold columns x maxBytes)
@@ -157,7 +160,7 @@ export async function unpackTableAsync(buf: Buffer, opts: UnpackTableOptions = {
     while (next < meta.cols.length) {
       const i = next++, c = meta.cols[i]!;
       if (!wanted(L, c)) continue;
-      const b = await (unzstdAsync(packed[i]!, { maxOutputLength: Math.min(max, Math.max(budget, 1)) }) as Promise<Buffer>).catch(() => null);
+      const b = await ((async () => unzstdAsync(wholeFrame(packed[i]!), { maxOutputLength: Math.min(max, Math.max(budget, 1)) }))() as Promise<Buffer>).catch(() => null);
       if (b) { budget -= b.length; if (budget < 0) throw new FormatError("the table inflates past maxTotalBytes"); }
       bodies[i] = b;
     }
@@ -213,7 +216,7 @@ function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => 
 }
 
 /** True when the bytes start like a table (to tell a packed file from an older JSON one). */
-export const isTable = (buf: Buffer) => buf.length >= 4 && buf.subarray(0, 4).equals(MAGIC);
+export const isTable = (buf: Uint8Array) => buf.length >= 4 && asBuffer(buf).subarray(0, 4).equals(MAGIC);
 
 /**
  * The row order that sorts a table by its key columns (numbers ascending, strings by code unit); stable. Keys of small
@@ -229,6 +232,19 @@ export function orderBy(cols: Table, keys: string[]): number[] {
     for (let k = 0; k < rows; k++) { const x = c[k] as number; if (typeof x !== "number" || !Number.isInteger(x) || x < 0) { ok = false; break; } if (x > max) max = x; }
     if (!ok) { room = Infinity; break; }
     span.push(max + 1); room *= max + 1;
+  }
+  // 1.13: small whole numbers (ids, days): a counting sort a key, last key first - each pass keeps the order before it
+  if (rows && room < 2 ** 52 && rows < 2 ** 32 && span.every((x) => x <= Math.max(65_536, rows))) {
+    let from = new Uint32Array(rows), to = new Uint32Array(rows);
+    for (let r = 0; r < rows; r++) from[r] = r;
+    for (let j = ks.length - 1; j >= 0; j--) {
+      const c = ks[j] as ArrayLike<number>, at = new Uint32Array(span[j]! + 1);
+      for (let r = 0; r < rows; r++) at[c[r]! + 1]!++;
+      for (let k = 1; k < at.length; k++) at[k]! += at[k - 1]!;
+      for (let k = 0; k < rows; k++) { const r = from[k]!; to[at[c[r]!]!++] = r; }
+      [from, to] = [to, from];
+    }
+    return Array.from(from);
   }
   if (rows && room < 2 ** 52) {
     const packed = new Float64Array(rows);
