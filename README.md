@@ -1,19 +1,23 @@
 # recpack
 
-**Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas & chunked archives.**
+**Shrink arrays of JSON records 13-18x: 21-49 % smaller than JSON + zstd, 25-54 % smaller than MessagePack + zstd.** Zero
+dependencies, and what comes back is the same JSON, byte for byte. A columnar format for Node.js, with tables, deep deltas and
+chunked archives.
 
 [![npm](https://img.shields.io/npm/v/%40hromada%2Frecpack)](https://www.npmjs.com/package/@hromada/recpack)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/Olexan-art/recpack/blob/main/LICENSE)
 [![node](https://img.shields.io/badge/node-%E2%89%A522.15-brightgreen)](https://github.com/Olexan-art/recpack/blob/main/package.json)
 [![deps](https://img.shields.io/badge/dependencies-0-brightgreen)](https://github.com/Olexan-art/recpack/blob/main/package.json)
 
-English · [Українська](https://github.com/Olexan-art/recpack/blob/main/README.uk.md) · [Docs and examples](https://hromada.pages.dev/recpack/)
+English · [Українська](https://github.com/Olexan-art/recpack/blob/main/docs/README.uk.md) · [Docs and examples](https://hromada.pages.dev/recpack/)
 
 ```sh
 npm i @hromada/recpack
 ```
 
-The npm name has a scope: `recpack` alone is refused by npm as too close to another package's name.
+> In production: it stores the crawls of [GLLmolfar CLI](https://github.com/Olexan-art/gllmolfar-cli) (500 pages with their full texts: 10.3 MB of JSON -> 1.8 MB), and [@hromada/sync](https://www.npmjs.com/package/@hromada/sync) cuts files into chunks with it.
+
+<sub>13-18x is `pack(records, { small: true })` on the three sets of the [benchmarks](https://github.com/Olexan-art/recpack/blob/main/README.md#benchmarks); the faster default gives 9-17x.</sub>
 
 Arrays of JSON objects go in, a compact versioned block comes out, and `JSON.stringify` of what comes back is **the same
 string, byte for byte**: key order, numbers past 2^53, lone surrogates and all. Columns of millions of rows, patches
@@ -32,7 +36,14 @@ const file = packTable({ day: days, page: pages, clicks }, { delta: ["day"] }); 
 const { rows, cols } = unpackTable(file, { columns: ["clicks"] });                // only what you ask for
 ```
 
-**Examples you can run:** [examples/](examples/) - JSON logs shrunk, a daily history kept as patches, one column of a
+## 4 things it replaces
+
+1. **JSON or NDJSON + gzip/zstd on disk**: `pack` / `unpack`. Logs and nested records take 44-49 % less than JSON + zstd with `small`, 19-35 % less with the default.
+2. **A Parquet or Arrow stack, when all you need is Node.js and a few columns**: `packTable` / `unpackTable` read only the columns you name.
+3. **A full copy for every snapshot**: `patch` / `applyPatch` keep what changed between two versions of a nested object (experimental).
+4. **Uploading a whole file again after a small edit**: `archiveFile` with `cdc` cuts by content (FastCDC), so an edit changes only the chunks around it.
+
+**Examples you can run:** [examples/](https://github.com/Olexan-art/recpack/tree/main/examples) - JSON logs shrunk, a daily history kept as patches, one column of a
 100 000-row table read alone, a checked backup; each a whole program of about 20 lines (`node examples/01-shrink-json.mjs`).
 
 ## New in 1.15
@@ -45,7 +56,8 @@ Everything in [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHA
 ## Benchmarks
 
 Size in KB, and milliseconds to write / read, the whole set in one block. Reproduce: `npm ci && npm i --no-save msgpackr cbor-x
-&& npx tsx bench/compare.ts`; give it a `.jsonl` file to measure your own. AMD Ryzen 9 8945HS, Node 22.22, Windows 11.
+&& npx tsx bench/compare.ts`; give it a `.jsonl` file to measure your own.
+The log alone, with more settings: `npx tsx bench/journal.ts`. AMD Ryzen 9 8945HS, Node 22.22, Windows 11.
 
 | | Service log, 17,000 lines (3,235 KB) | Nested orders, 5,000 (1,197 KB) | 200 crawled pages (1,730 KB) |
 |---|---|---|---|
@@ -88,7 +100,7 @@ of the content-defined chunks (`cdc`).
 ## When NOT to use recpack
 
 - **You need queries.** It is a format, not a database: no indexes, no SQL. Use SQLite, DuckDB or Parquet.
-- **Other languages must read it.** It is TypeScript/Node only; the format is documented (FORMAT.md, golden vectors in
+- **Other languages must read it.** It is TypeScript/Node only; the format is documented ([FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FORMAT.md), golden vectors in
   `test/vectors`), but there is no reader in another language yet. Parquet or Arrow are everywhere.
 - **Tiny payloads.** Under a few hundred bytes plain JSON + zstd is as good.
 - **Secrecy or authenticity.** It does not encrypt or sign; put it inside a channel that does (for example hromada).
@@ -122,7 +134,7 @@ The byte layout: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FOR
 ## Develop
 
 ```sh
-npm ci && npm test        # 122 tests; npm run typecheck, npm run lint, npm run build
+npm ci && npm test        # 123 tests; npm run typecheck, npm run lint, npm run build
 ```
 
 Node 22.15 or later (zstd in `node:zlib`). No dependencies. recpack grew out of the GLLmolfar app's crawl store.
