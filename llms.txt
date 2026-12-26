@@ -7,7 +7,8 @@
 
 Key facts for code generation:
 - `import { pack, unpack, packTable, unpackTable, archiveFile, extractFile, patch, applyPatch, bestCodec, CAPS, FormatError } from "@hromada/recpack"`.
-- `pack(records: object[], { codec? })` -> `{ codec: number, bytes: Buffer }`; `unpack({ codec, bytes }, { maxBytes?, maxValues? })`.
+- `pack(records: object[], { codec?, small? })` -> `{ codec: number, bytes: Buffer }`; `unpack({ codec, bytes }, { maxBytes?, maxValues? })`.
+  `small: true` (1.15): the smallest block, slower to write; the reader needs recpack 1.15 or later.
 - `packTable(cols: Record<string, number[] | string[] | (number|string|boolean|null)[]>, { delta?, ragged?, level?, extra? })` -> `Buffer`;
   `unpackTable(buf, { columns?, typed?, maxRows?, maxTotalBytes? })` -> `{ rows, cols, extra }`.
 - `archiveFile(src, dest, { cdc?: avgBytes })`; `extractFile(archive, dest, { maxBytes?, overwrite? })`; `archiveInfo(archive)`.

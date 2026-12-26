@@ -9,13 +9,15 @@
 //   5  columns v2 + zstd level 9        (1.4: the batch names its profile's and shared table's hashes)
 //   6  columns v2 + brotli quality 5
 //   7  columns v2 + zstd level 9 with a dictionary (1.7): 8 bytes naming the dictionary (its hash), then the frame
+//   8  columns v3 + zstd                (1.15: integers, texts and decimals laid out for the compressor; see `small`)
+//   9  columns v3 + brotli
 import * as zlib from "node:zlib";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { asBuffer, defaultMaxValues, FormatError, MAX_BLOCK_VALUES, scanJson, tooLarge, wholeFrame } from "./bytes.js";
 import { decodeColumns, encodeColumns, LoneKeyError, PAGE, type Profile, MAX_DEPTH } from "./columns.js";
 
-export const CODEC = { JSON_ZSTD: 1, JSON_BROTLI: 2, COLUMNS_ZSTD: 3, COLUMNS_BROTLI: 4, COLUMNS2_ZSTD: 5, COLUMNS2_BROTLI: 6, COLUMNS2_ZSTD_DICT: 7 } as const;
+export const CODEC = { JSON_ZSTD: 1, JSON_BROTLI: 2, COLUMNS_ZSTD: 3, COLUMNS_BROTLI: 4, COLUMNS2_ZSTD: 5, COLUMNS2_BROTLI: 6, COLUMNS2_ZSTD_DICT: 7, COLUMNS3_ZSTD: 8, COLUMNS3_BROTLI: 9 } as const;
 export const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
 /**
  * 1.14: whether this Node uses a zstd dictionary, tried once at start. Node 22.15-22.18, 23.8-23.11 and 24.0-24.5 take
@@ -36,7 +38,7 @@ export { defaultMaxValues, MAX_BLOCK_VALUES };
 export interface Packed { codec: number; bytes: Buffer }
 /** 1.13: what unpack takes: the bytes may be any Uint8Array (a blob from node:sqlite), read in place. */
 export interface PackedBytes { codec: number; bytes: Uint8Array }
-export interface PackOptions { codec?: number; profile?: Profile; table?: string[]; /** 1.6: the records are plain JSON already (see encodeColumns) */ normalized?: boolean; /** 1.7: codec 7's dictionary (see makeDictionary) */ dictionary?: Buffer; /** 1.12: the compression level - zstd 1-19 for codecs 1, 3, 5, 7 (9 by default), brotli quality 0-11 for 2, 4, 6 (5 by default). Lower is faster and larger; unpacking is the same */ level?: number }
+export interface PackOptions { codec?: number; profile?: Profile; table?: string[]; /** 1.6: the records are plain JSON already (see encodeColumns) */ normalized?: boolean; /** 1.7: codec 7's dictionary (see makeDictionary) */ dictionary?: Buffer; /** 1.12: the compression level - zstd 1-19 for codecs 1, 3, 5, 7 (9 by default), brotli quality 0-11 for 2, 4, 6 (5 by default). Lower is faster and larger; unpacking is the same */ level?: number; /** 1.15: the smallest block over the fastest: codec 8 unless another is asked for, and a longer search by the compressor (a `level` given wins). recpack before 1.15 does not read codec 8 */ small?: boolean }
 export interface UnpackOptions { table?: string[]; /** what the block may inflate to (64 MiB) */ maxBytes?: number; /** the values it may make (1.14: 2 million and 64 a byte of the block, 20 million at most; see defaultMaxValues) */ maxValues?: number; profiles?: readonly Profile[]; /** 1.7: dictionaries codec 7 blocks may name (besides those registered) */ dictionaries?: readonly Buffer[] }
 
 /**
@@ -63,8 +65,10 @@ function levelOf(o: PackOptions | undefined, min: number, max: number, def: numb
   return l;
 }
 // 1.13: with the frame's own checksum (4 bytes; every zstd reader checks it): a flipped bit in a stored block is an error, not other data
-const zstdP = (o?: PackOptions) => ({ params: { [zlib.constants.ZSTD_c_compressionLevel]: levelOf(o, 1, 19, 9), [zlib.constants.ZSTD_c_checksumFlag]: 1 } });
-const brotliP = (n: number, o?: PackOptions) => ({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: levelOf(o, 0, 11, 5), [zlib.constants.BROTLI_PARAM_SIZE_HINT]: n } });
+// 1.15: `small` - level 9's tables with the optimal parser. On pages with their texts it is smaller than level 16 and takes less time
+const SMALL = { [zlib.constants.ZSTD_c_strategy]: zlib.constants.ZSTD_btopt, [zlib.constants.ZSTD_c_searchLog]: 4, [zlib.constants.ZSTD_c_minMatch]: 3, [zlib.constants.ZSTD_c_targetLength]: 48 };
+const zstdP = (o?: PackOptions) => ({ params: { [zlib.constants.ZSTD_c_compressionLevel]: levelOf(o, 1, 19, 9), [zlib.constants.ZSTD_c_checksumFlag]: 1, ...(o?.small && o.level === undefined ? SMALL : {}) } });
+const brotliP = (n: number, o?: PackOptions) => ({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: levelOf(o, 0, 11, o?.small ? 9 : 5), [zlib.constants.BROTLI_PARAM_SIZE_HINT]: n } });
 const zstdAsync = HAS_ZSTD ? promisify(zlib.zstdCompress) : null, unzstdAsync = HAS_ZSTD ? promisify(zlib.zstdDecompress) : null;
 const brAsync = promisify(zlib.brotliCompress), unbrAsync = promisify(zlib.brotliDecompress);
 const Z = { available: HAS_ZSTD, compress: (b: Buffer, o?: PackOptions) => zlib.zstdCompressSync(b, zstdP(o)), decompress: (b: Buffer, max: number) => zlib.zstdDecompressSync(wholeFrame(b), { maxOutputLength: max }),
@@ -89,7 +93,7 @@ const lines = { encode: (records: unknown[]) => linesOf(records),
     checkLines(raw, o.maxValues ?? MAX_BLOCK_VALUES);
     const s = raw.toString("utf8"); try { return s ? s.split("\n").map((l) => JSON.parse(l)) : []; } catch { throw new FormatError("bad JSON lines"); }
   } };
-const cols = (version: 1 | 2) => ({
+const cols = (version: 1 | 2 | 3) => ({
   encode: (records: unknown[], o: PackOptions) => encodeColumns(records, { profile: o.profile ?? PAGE, table: o.table, version, normalized: o.normalized }),
   decode: (raw: Buffer, o: UnpackOptions) => decodeColumns(raw, { table: o.table, maxValues: o.maxValues ?? MAX_BLOCK_VALUES, profiles: o.profiles }).records,
 });
@@ -146,7 +150,7 @@ const ZD = {
   },
 };
 const REGISTRY = new Map<number, Codec>();
-for (const c of [{ id: 1, ...lines, ...Z }, { id: 2, ...lines, ...BR }, { id: 3, ...cols(1), ...Z }, { id: 4, ...cols(1), ...BR }, { id: 5, ...cols(2), ...Z }, { id: 6, ...cols(2), ...BR }, { id: 7, ...cols(2), ...ZD }] as Codec[]) REGISTRY.set(c.id, c);
+for (const c of [{ id: 1, ...lines, ...Z }, { id: 2, ...lines, ...BR }, { id: 3, ...cols(1), ...Z }, { id: 4, ...cols(1), ...BR }, { id: 5, ...cols(2), ...Z }, { id: 6, ...cols(2), ...BR }, { id: 7, ...cols(2), ...ZD }, { id: 8, ...cols(3), ...Z }, { id: 9, ...cols(3), ...BR }] as Codec[]) REGISTRY.set(c.id, c);
 
 /** What this build decodes, for a handshake: "rp<codec>" (registered codecs join it). 1.14: no "rp7" where Node ignores dictionaries. */
 export const CAPS: string[] = [...REGISTRY.values()].filter((c) => c.available && (c.id !== CODEC.COLUMNS2_ZSTD_DICT || HAS_ZSTD_DICTIONARY)).map((c) => "rp" + c.id);
@@ -168,8 +172,8 @@ export function bestCodec(theirs: readonly string[] | undefined, prefer: readonl
   return 0;
 }
 
-const isColumns = (id: number) => id >= 3 && id <= 7;
-const fallback = (id: number) => (id === 3 || id === 5 || id === 7 ? CODEC.JSON_ZSTD : CODEC.JSON_BROTLI);
+const isColumns = (id: number) => id >= 3 && id <= 9;
+const fallback = (id: number) => (id === 3 || id === 5 || id === 7 || id === 8 ? CODEC.JSON_ZSTD : CODEC.JSON_BROTLI);
 function layout(records: unknown[], o: PackOptions, codec: number): { codec: number; raw: Buffer } {
   try { return { codec, raw: codecOf(codec).encode(records, o) }; }
   catch (e) {
@@ -179,11 +183,11 @@ function layout(records: unknown[], o: PackOptions, codec: number): { codec: num
     return { codec: f, raw: codecOf(f).encode(records, o) };
   }
 }
-const defaultCodec = () => (HAS_ZSTD ? CODEC.COLUMNS_ZSTD : CODEC.COLUMNS_BROTLI);
+const defaultCodec = (o: PackOptions) => (o.small ? (HAS_ZSTD ? CODEC.COLUMNS3_ZSTD : CODEC.COLUMNS3_BROTLI) : HAS_ZSTD ? CODEC.COLUMNS_ZSTD : CODEC.COLUMNS_BROTLI);
 
 /** 1.14: codec 7 where Node ignores the dictionary: codec 5, the same columns without one, which every reader since 1.4 reads. */
 function wanted(o: PackOptions): number {
-  const want = o.codec ?? defaultCodec();
+  const want = o.codec ?? defaultCodec(o);
   if (want !== CODEC.COLUMNS2_ZSTD_DICT || !HAS_ZSTD || HAS_ZSTD_DICTIONARY) return want;
   if (!o.dictionary) throw new FormatError("codec 7 needs a dictionary");
   return CODEC.COLUMNS2_ZSTD;

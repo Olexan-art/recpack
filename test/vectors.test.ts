@@ -56,3 +56,13 @@ test("an archive written by 1.3.0 extracts to its file", (t) => {
   extractFile(join(dir, "bin", v.archive), join(d, "out.txt"));
   assert.equal(readFileSync(join(d, "out.txt"), "utf8"), "line of text\n".repeat(30_000) + "tail");
 });
+
+test("codecs 8 and 9 (1.15) read back what 1.15 wrote", () => {
+  const long = readFileSync(join(dir, "vectors-long.json"), "utf8").trim();
+  for (const codec of [8, 9]) {
+    assert.equal(JSON.stringify(unpack({ codec, bytes: bin(v["block" + codec]) })), want, "codec " + codec);
+    assert.equal(JSON.stringify(unpack({ codec, bytes: bin(v["long" + codec]) })), long, "long, codec " + codec);
+  }
+  // what is written is compared by reading only: integers choose their layout by a trial compression, which another zstd may judge otherwise
+  assert.equal(JSON.stringify(decodeColumns(bin(v.columnsV3)).records), want);
+});

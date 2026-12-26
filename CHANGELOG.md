@@ -3,6 +3,20 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.15.0 - 2026-12-26
+
+What `pack` writes by default is the same: older versions read it. Everything older reads as before.
+
+- **`pack(records, { small: true })`: a smaller block.** Against the default: a service's log 15 % smaller, nested orders 37 %,
+  crawled pages 7-8 %. Writing takes 1.4 to 2 times as long (4 to 5 times on megabytes of running text), reading about the same or
+  less. It is two things together: codec 8 and a longer search by zstd. **recpack before 1.15 does not read codec 8**; for a
+  reader that may be older, `{ small: true, codec: 3 }` keeps the old layout and the longer search. A `level` given wins.
+- **Codecs 8 (zstd) and 9 (brotli): column batch version 3.** Integers choose their layout (whole, differences, byte by byte),
+  texts, hex and base64 keep lengths away from bytes, decimals are integers with a scale, and strings that end in a number
+  (`/items/2041`, `u77`) are templates and a column of integers. `encodeColumns(records, { version: 3 })`. Peers say `rp8`, `rp9`;
+  `bestCodec` does not choose them unless told to.
+- `bench/compare.ts`: recpack beside gzip, brotli, zstd, MessagePack and CBOR, on three sets anybody can run.
+
 ## 1.14.0 - 2026-12-26
 
 The format is the same: older versions read what this one writes, and this one reads everything older.

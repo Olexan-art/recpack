@@ -35,28 +35,30 @@ const { rows, cols } = unpackTable(file, { columns: ["clicks"] });              
 **Examples you can run:** [examples/](examples/) - JSON logs shrunk, a daily history kept as patches, one column of a
 100 000-row table read alone, a checked backup; each a whole program of about 20 lines (`node examples/01-shrink-json.mjs`).
 
-## New in 1.14
+## New in 1.15
 
-- **A tiny block cannot take gigabytes**: the default limits follow the size of the block or table. A 21-byte block that
-  asked for 2.8 GB is refused in a millisecond; `maxValues` and `maxCells` set another limit.
-- **Dictionaries on older Node**: Node 22.15-22.18, 23.8-23.11 and 24.0-24.5 ignore them. `pack` writes a block without
-  one there, and reading a block that needs one says which Node to use.
-- **`FormatError` has a `code`** (`too_many_values`, `dictionary_unsupported`...).
+- **`pack(records, { small: true })`**: blocks 15 % smaller on a service's log, 37 % on nested orders, 8 % on crawled pages. Slower to
+  write, about as fast to read. The reader needs recpack 1.15; what `pack` writes without it is read by older versions as before.
 
-Blocks made by 1.13 and 1.14 read the same both ways. Everything in [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md).
+Everything in [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md).
 
 ## Benchmarks
 
-A service's log, 17,000 lines, 3.2 MB as JSON lines (generated, the same on every run). Reproduce: `npm ci && npx tsx
-bench/journal.ts`; give it a `.jsonl` file to measure your own.
+Size in KB, and milliseconds to write / read, the whole set in one block. Reproduce: `npm ci && npm i --no-save msgpackr cbor-x
+&& npx tsx bench/compare.ts`; give it a `.jsonl` file to measure your own. AMD Ryzen 9 8945HS, Node 22.22, Windows 11.
 
-| | Size | Smaller than JSON |
-|---|---|---|
-| gzip (default level) | 490 KB | x6.6 |
-| gzip 9 | 454 KB | x7.1 |
-| zstd 9 | 448 KB | x7.2 |
-| **recpack** (the default: columns + zstd 9) | **292 KB** | **x11.1** |
+| | Service log, 17,000 lines (3,235 KB) | Nested orders, 5,000 (1,197 KB) | 200 crawled pages (1,730 KB) |
+|---|---|---|---|
+| JSON + gzip 6 | 490 · 39 / 15 | 192 · 18 / 10 | 156 · 17 / 8 |
+| JSON + zstd 9 | 448 · 46 / 14 | 171 · 24 / 10 | 119 · 16 / 8 |
+| MessagePack | 2,578 · **8** / 16 | 998 · **4 / 6** | 1,605 · **4 / 4** |
+| MessagePack + zstd 9 | 452 · 44 / 17 | 190 · 21 / 8 | 126 · 13 / 5 |
+| CBOR + zstd 9 | 453 · 43 / 19 | 190 · 23 / 8 | 126 · 14 / 5 |
+| **recpack** (the default) | 292 · 67 / 24 | 139 · 28 / 12 | 102 · 19 / 6 |
+| **recpack, `small`** | **249** · 110 / 26 | **88** · 43 / 10 | **94** · 39 / 6 |
 
+The log and the orders are generated, the same on every run; the pages are real. Where recpack is not the choice: MessagePack writes
+several times faster, and records that are mostly running text gain little (150 long pages: 5 % under JSON + zstd, 11 % with `small`).
 
 Records: 200 real crawled web pages (`test/fixtures/pages-200.jsonl.gz`), batches of 50, every block checked
 byte-exact on the way back. AMD Ryzen 9 8945HS, Node 22.22, Windows 11. Reproduce: `npm ci && npx tsx bench/records.ts`.
@@ -103,7 +105,7 @@ of the content-defined chunks (`cdc`).
 | `@hromada/recpack/columns` | `encodeColumns`, `decodeColumns`, profiles | stable |
 | `@hromada/recpack/internal` | `Writer`, `Reader` | no guarantees |
 
-- **Codecs** 1-7: JSON lines or columns, zstd or brotli, codec 7 with a dictionary named by its hash. A codec number is
+- **Codecs** 1-9: JSON lines or columns, zstd or brotli, codec 7 with a dictionary named by its hash. A codec number is
   never reused; a reader that meets one it does not know throws `FormatError`. Peers exchange `CAPS` and send only what
   the other side decodes (`bestCodec`).
 - **Columns**: booleans as bits, integers as zigzag varints, ISO times as deltas, hex and base64 as bytes, repeated
@@ -120,7 +122,7 @@ The byte layout: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FOR
 ## Develop
 
 ```sh
-npm ci && npm test        # 116 tests; npm run typecheck, npm run lint, npm run build
+npm ci && npm test        # 122 tests; npm run typecheck, npm run lint, npm run build
 ```
 
 Node 22.15 or later (zstd in `node:zlib`). No dependencies. recpack grew out of the GLLmolfar app's crawl store.

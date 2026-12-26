@@ -11,5 +11,10 @@
   "archive": "archive.rpa",
   "columnsV2Shared": "columns-v2-shared.bin",
   "block5": "block-5.bin",
-  "block6": "block-6.bin"
+  "block6": "block-6.bin",
+  "block8": "block-8.bin",
+  "long8": "long-8.bin",
+  "block9": "block-9.bin",
+  "long9": "long-9.bin",
+  "columnsV3": "columns-v3.bin"
 }
