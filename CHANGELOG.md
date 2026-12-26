@@ -3,7 +3,7 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
-## 1.14.0 - unreleased
+## 1.14.0 - 2026-12-26
 
 The format is the same: older versions read what this one writes, and this one reads everything older.
 
