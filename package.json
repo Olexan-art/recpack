@@ -1,8 +1,8 @@
 {
   "name": "@hromada/recpack",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "type": "module",
-  "description": "Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives.",
+  "description": "Shrink JSON records, logs and tables 13-18x: 21-49% smaller than JSON + zstd, 25-54% smaller than MessagePack + zstd. Zero dependencies, byte-exact JSON round trip. Columnar format for Node.js with deep deltas and FastCDC archives.",
   "license": "Apache-2.0",
   "author": "Olexan-art",
   "repository": {
@@ -86,7 +86,16 @@
     "delta",
     "archive",
     "fastcdc",
-    "byte-exact"
+    "byte-exact",
+    "json-compression",
+    "ndjson",
+    "jsonl",
+    "msgpack-alternative",
+    "parquet-alternative",
+    "brotli",
+    "logs",
+    "zero-dependency",
+    "binary-json"
   ],
   "publishConfig": {
     "access": "public"

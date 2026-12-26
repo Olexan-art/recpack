@@ -1,6 +1,6 @@
 # recpack
 
-> Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives, for Node.js
+> Shrinks arrays of JSON records 13-18x (`small: true`), 21-49 % under JSON + zstd. Zero-dependency byte-exact columnar format for JSON records, tables, deep deltas and chunked archives, for Node.js
 > 22.15+ (ESM, Apache-2.0). `pack(records)` -> `{ codec, bytes }`, `unpack` gives back records whose `JSON.stringify`
 > is identical. Tables of millions of rows (`packTable`), nested-object patches (`patch`/`applyPatch`), files in checked,
 > content-defined chunks (`archiveFile`/`extractFile`). Uses only `node:zlib` (zstd, brotli). npm: `@hromada/recpack`.

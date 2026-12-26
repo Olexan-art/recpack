@@ -3,6 +3,15 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.15.1 - 2026-12-27
+
+The code and the format are the same as in 1.15.0.
+
+- npm shows the English README: the Ukrainian one is now `docs/README.uk.md`. npm puts every `README*` of the root into the package
+  and had picked the wrong one. Links in the README work on npm too. A test holds both.
+- README: what recpack replaces, and the sizes beside JSON + zstd and MessagePack + zstd. `bench/journal.ts` measures `small`,
+  MessagePack + zstd and CBOR + zstd too.
+
 ## 1.15.0 - 2026-12-26
 
 What `pack` writes by default is the same: older versions read it. Everything older reads as before.
