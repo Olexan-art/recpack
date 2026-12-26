@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { applyPatch, archiveFile, archiveFileAsync, extractFile, extractFileAsync, FormatError, makeDictionary, patch, pack, registerDictionary, packTable, packTableAsync, unpack, unpackTable, unpackTableAsync } from "../src/index.js";
+import { HAS_ZSTD_DICTIONARY, applyPatch, archiveFile, archiveFileAsync, extractFile, extractFileAsync, FormatError, makeDictionary, patch, pack, registerDictionary, packTable, packTableAsync, unpack, unpackTable, unpackTableAsync } from "../src/index.js";
 
 const cols = { p: Array.from({ length: 50_000 }, (_, k) => k >> 3), c: Array.from({ length: 50_000 }, (_, k) => k % 97), u: Array.from({ length: 50_000 }, (_, k) => "/page/" + (k % 3000)) };
 
@@ -44,7 +44,7 @@ test("normalized records skip the copy through JSON and give the same block", ()
   assert.equal(JSON.stringify(unpack(b)), JSON.stringify(recs));
 });
 
-test("codec 7: a dictionary made from a site's pages shrinks small blocks of its other pages; without it, a clear error", () => {
+test("codec 7: a dictionary made from a site's pages shrinks small blocks of its other pages; without it, a clear error", { skip: HAS_ZSTD_DICTIONARY ? false : "this Node ignores zstd dictionaries (review114.test.ts covers it)" }, () => {
   const recs = gunzipSync(readFileSync(fileURLToPath(new URL("./fixtures/pages-200.jsonl.gz", import.meta.url)))).toString().split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const dictionary = makeDictionary(recs.slice(0, 100));
   let plain = 0, dict = 0;
@@ -76,7 +76,7 @@ test("deep delta: one header changed and one link added cost what changed, not t
 
 test("1.7.1: an unknown dictionary is named (not wrapped twice); codec 7 works async; a deep patch keeps __proto__ and refuses bad bounds", async () => {
   const dict = Buffer.from("a test dictionary ".repeat(200)), recs = [{ url: "https://x.test/", n: 1 }];
-  assert.throws(() => unpack(pack(recs, { codec: 7, dictionary: dict })), (e: unknown) => e instanceof FormatError && /^codec 7: unknown dictionary/.test((e as Error).message));
+  if (HAS_ZSTD_DICTIONARY) assert.throws(() => unpack(pack(recs, { codec: 7, dictionary: dict })), (e: unknown) => e instanceof FormatError && /^codec 7: unknown dictionary/.test((e as Error).message));
   const { packAsync, unpackAsync } = await import("../src/index.js");
   assert.deepEqual(await unpackAsync(await packAsync(recs, { codec: 7, dictionary: dict }), { dictionaries: [dict] }), recs);
   const long = "x".repeat(200), prev = JSON.parse(`{"__proto__":{"a":1,"b":2,"c":"${long}"},"z":1}`), cur = JSON.parse(`{"__proto__":{"a":1,"b":3,"c":"${long}"},"z":1}`);

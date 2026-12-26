@@ -12,9 +12,9 @@ Blocks, tables and archives may come from another computer or from a damaged dis
 | Any bytes given to `unpack`, `decodeColumns`, `unpackTable` | A result or a `FormatError`; never another exception, never a hang |
 | A block or table cut short, or with a bit flipped on a disk | A `FormatError`: the zstd frame must be whole, and carries a checksum (written since 1.13; older blocks have none, and a flipped bit in one may read as other data) |
 | A block that inflates without end | Refused past `maxBytes` (64 MiB by default) |
-| A block that makes millions of values from a few bytes | Refused past `maxValues` (20 million by default) |
+| A block that makes millions of values from a few bytes | Refused past `maxValues`, before the records are made (by default 2 million and 64 for each byte of the block, 20 million at most, 1.14) |
 | Nesting deeper than 64 | Refused, in every codec and in values kept as JSON text (1.11); `pack` refuses such records with a `RangeError` |
-| A table of bool or null columns (a bit a row) | Refused past `maxCells` (200 million cells by default, 1.11) |
+| A table of bool or null columns (a bit a row) | Refused past `maxCells` (by default 20 million cells and 64 for each byte of the table, 200 million at most, 1.14) |
 | A symbolic link at the destination of `extractFile` | Refused: nothing is written or renamed through it; the part is a new file of its own (1.11) |
 | Two extractions to one path at once | Each writes its own part; without `overwrite` one wins and the other is told the file exists (1.11) |
 | Keys such as `__proto__` | Set as own properties, never a prototype change |

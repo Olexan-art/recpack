@@ -3,7 +3,28 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
-## 1.13.0 - unreleased
+## 1.14.0 - 2026-12-26
+
+The format is the same: older versions read what this one writes, and this one reads everything older.
+
+- **Dictionary blocks (codec 7) on Node 22.15-22.18, 23.8-23.11 and 24.0-24.5.** These versions take zstd's
+  `dictionary` option and ignore it. Blocks written there read everywhere (they are only larger), but blocks made with a
+  dictionary on a later Node failed there as "Data corruption detected". recpack now tries at start whether dictionaries
+  work (`HAS_ZSTD_DICTIONARY`). Where they do not, `pack` with codec 7 gives a codec 5 block (the same columns, no
+  dictionary), `CAPS` does not say `rp7`, and a block that needs its dictionary is a `FormatError` with the code
+  `dictionary_unsupported` that names the Node versions to use.
+- **Default limits follow the size of the data.** A block of 21 bytes could make 19.9 million records and take 2.8 GB; a
+  table of 896 bytes, 200 million cells and 3 GB. A block now makes at most 2 million values and 64 more for each of its
+  bytes (20 million at most, as before); a table 20 million cells and 64 more a byte (200 million at most, as before).
+  Checked before the records or cells are made. `maxValues` and `maxCells` set another limit; a call that gives
+  `maxRows` keeps 200 million cells. `defaultMaxValues` and `defaultMaxCells` tell the default for a size.
+  **Who may notice:** a very regular block (rows that all follow from the one before) of more than 2 million values that
+  packs to a few hundred bytes now needs `maxValues`; the error says so.
+- **`FormatError` has a `code`** where a program may act on it: `too_many_values`, `too_many_cells`, `too_large`,
+  `unknown_dictionary`, `dictionary_unsupported`. A block past `maxBytes` says so instead of "not decompressible".
+- `bench/journal.ts`: recpack beside gzip, brotli and zstd on a service's log. CI also runs on Node 22.15.0.
+
+## 1.13.0 - 2026-12-17
 
 Fixes from a review, each with a test that fails without it. The format is the same: older versions read what this one
 writes, and this one reads everything older.

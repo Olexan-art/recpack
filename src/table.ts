@@ -14,7 +14,7 @@
 // The caller chooses the row order; a table sorted by its key compresses best (a page's days next to each other).
 import zlib from "node:zlib";
 import { promisify } from "node:util";
-import { asBuffer, FormatError, Reader, wholeFrame, Writer } from "./bytes.js";
+import { asBuffer, FormatError, Reader, tooLarge, wholeFrame, Writer } from "./bytes.js";
 
 /** 1.8: a column may also hold booleans, and nulls among numbers, strings or booleans. */
 export type Column = ArrayLike<number> | string[] | ReadonlyArray<number | string | boolean | null>;
@@ -118,14 +118,21 @@ export type UnpackedTable = { rows: number; cols: Record<string, Float64Array | 
  * Reads a table back. `maxRows` caps what one file may make (default 100 million rows): a broken file stops there
  * rather than taking the memory. Unknown kinds, short columns and trailing bytes are a FormatError.
  */
+/** The most cells one table may make by default, however large it is. */
+export const MAX_TABLE_CELLS = 200_000_000;
+/**
+ * 1.14: the cells a table of this many bytes may make by default: 20 million and 64 more a byte, 200 million at most.
+ * (A table of 900 bytes could say "two columns of 100 million false" and take 3 GB.)
+ */
+export const defaultMaxCells = (bytes: number) => Math.min(MAX_TABLE_CELLS, 20_000_000 + 64 * bytes);
 /** 1.5: what one table may make: rows a column (100 million), bytes a column once inflated (512 MiB), columns (10 000). */
-export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (for code that wants one; a list of plain numbers takes about as much memory) */ typed?: boolean; /** 1.11: cells all decoded columns together may make (200 million): a bool column or a column of nulls takes a bit a row, so maxTotalBytes alone let 2 GiB make 16 billion of them */ maxCells?: number }
+export interface UnpackTableOptions { maxRows?: number; maxBytes?: number; maxColumns?: number; /** 1.6: all columns together, once inflated (2 GiB) */ maxTotalBytes?: number; /** 1.6: only these columns are inflated and decoded (the rest are skipped by their lengths) */ columns?: readonly string[]; /** 1.9: number columns without nulls come back as Float64Array (for code that wants one; a list of plain numbers takes about as much memory) */ typed?: boolean; /** 1.11: cells all decoded columns together may make (1.14: defaultMaxCells of the table's bytes; 200 million when `maxRows` is given): a bool column or a column of nulls takes a bit a row, so maxTotalBytes alone let 2 GiB make 16 billion of them */ maxCells?: number }
 type Limits = { maxRows: number; maxBytes: number; total: number; cells: number; only: Set<string> | null; typed?: boolean };
 /** The header, each column's packed bytes and the limits: nothing inflated yet. */
 function readTable(bytes: Uint8Array, opts: number | UnpackTableOptions): { meta: Meta; packed: Buffer[]; L: Limits } {
   const buf = asBuffer(bytes);
   const o = typeof opts === "number" ? { maxRows: opts } : opts;
-  const L: Limits = { maxRows: o.maxRows ?? 100_000_000, typed: !!o.typed, maxBytes: o.maxBytes ?? 512 * 1024 * 1024, total: o.maxTotalBytes ?? 2 * 1024 * 1024 * 1024, cells: o.maxCells ?? 200_000_000, only: o.columns ? new Set(o.columns) : null };
+  const L: Limits = { maxRows: o.maxRows ?? 100_000_000, typed: !!o.typed, maxBytes: o.maxBytes ?? 512 * 1024 * 1024, total: o.maxTotalBytes ?? 2 * 1024 * 1024 * 1024, cells: o.maxCells ?? (o.maxRows === undefined ? defaultMaxCells(buf.length) : MAX_TABLE_CELLS), only: o.columns ? new Set(o.columns) : null };
   const maxColumns = o.maxColumns ?? 10_000;
   if (buf.length < 4 || !buf.subarray(0, 4).equals(MAGIC)) throw new FormatError("not a table");
   const r = new Reader(buf.subarray(4));
@@ -135,18 +142,19 @@ function readTable(bytes: Uint8Array, opts: number | UnpackTableOptions): { meta
   // 1.11: the cells the decoded columns will make, counted from the header before anything is inflated
   let cells = 0;
   for (const c of meta.cols) if (c && typeof c.name === "string" && wanted(L, c)) { const n = c.n === undefined ? meta.rows : c.n; if (Number.isSafeInteger(n) && n > 0) cells += n; }
-  if (cells > L.cells) throw new FormatError("the table makes more than maxCells cells");
+  if (cells > L.cells) throw new FormatError(`the table makes ${cells} cells, more than maxCells (${L.cells}); raise maxCells if you trust it`, { code: "too_many_cells" });
   const packed: Buffer[] = [];
   for (let i = 0; i < meta.cols.length; i++) packed.push(r.bytes());
   if (r.left) throw new FormatError("trailing bytes");
   return { meta, packed, L };
 }
+const notInflated = (c: ColMeta, e: unknown) => (e instanceof FormatError && e.code ? e : new FormatError(`column ${c.name}: cannot decompress (or larger than maxBytes)`, { cause: e, ...(tooLarge(e) ? { code: "too_large" as const } : {}) }));
 const wanted = (L: Limits, c: ColMeta) => !L.only || L.only.has(c?.name);
 export function unpackTable(buf: Uint8Array, opts: number | UnpackTableOptions = {}): UnpackedTable {
   const { meta, packed, L } = readTable(buf, opts);
   return decodeTable(meta, L, (i, c) => {
     try { return zlib.zstdDecompressSync(wholeFrame(packed[i]!), { maxOutputLength: Math.min(L.maxBytes, Math.max(L.total, 1)) }); }
-    catch { throw new FormatError(`column ${c.name}: cannot decompress (or larger than maxBytes)`); }
+    catch (e) { throw notInflated(c, e); }
   });
 }
 /** 1.6: unpackTable with the columns inflated in parallel on zlib's thread pool (the same limits and checks). */
@@ -154,19 +162,19 @@ export async function unpackTableAsync(buf: Uint8Array, opts: UnpackTableOptions
   const { meta, packed, L } = readTable(buf, opts);
   const max = Math.min(L.maxBytes, Math.max(L.total, 1));
   // 1.7.1: four columns at a time, the total budget checked as each one lands (all at once could hold columns x maxBytes)
-  const bodies: Array<Buffer | null> = new Array(meta.cols.length).fill(null);
+  const bodies: Array<Buffer | null> = new Array(meta.cols.length).fill(null), errs = new Map<number, unknown>();
   let next = 0, budget = L.total;
   const work = async () => {
     while (next < meta.cols.length) {
       const i = next++, c = meta.cols[i]!;
       if (!wanted(L, c)) continue;
-      const b = await ((async () => unzstdAsync(wholeFrame(packed[i]!), { maxOutputLength: Math.min(max, Math.max(budget, 1)) }))() as Promise<Buffer>).catch(() => null);
-      if (b) { budget -= b.length; if (budget < 0) throw new FormatError("the table inflates past maxTotalBytes"); }
+      const b = await ((async () => unzstdAsync(wholeFrame(packed[i]!), { maxOutputLength: Math.min(max, Math.max(budget, 1)) }))() as Promise<Buffer>).catch((e: unknown) => { errs.set(i, e); return null; });
+      if (b) { budget -= b.length; if (budget < 0) throw new FormatError("the table inflates past maxTotalBytes", { code: "too_large" }); }
       bodies[i] = b;
     }
   };
   await Promise.all(Array.from({ length: 4 }, work));
-  return decodeTable(meta, L, (i, c) => { const b = bodies[i]; if (!b) throw new FormatError(`column ${c.name}: cannot decompress (or larger than maxBytes)`); return b; });
+  return decodeTable(meta, L, (i, c) => { const b = bodies[i]; if (!b) throw notInflated(c, errs.get(i)); return b; });
 }
 function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => Buffer): UnpackedTable {
   const maxRows = L.maxRows;
@@ -182,7 +190,7 @@ function decodeTable(meta: Meta, L: Limits, inflate: (i: number, c: ColMeta) => 
     // every value takes at least one byte (a double eight): a header claiming more rows than the bytes can hold is refused
     // before anything is allocated for them
     if ((c.kind === "bool" || c.nulls ? Math.ceil(rows / 8) : rows) > body.length) throw new FormatError(`column ${c.name}: more rows than bytes`);
-    L.total -= body.length; if (L.total < 0) throw new FormatError("the table inflates past maxTotalBytes");
+    L.total -= body.length; if (L.total < 0) throw new FormatError("the table inflates past maxTotalBytes", { code: "too_large" });
     const cr = new Reader(body);
     // 1.8: nulls first (a bit a row), then the values of the rows that have one
     const outerRows = rows, pres = c.nulls ? cr.bits(outerRows) : null;

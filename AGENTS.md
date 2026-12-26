@@ -40,6 +40,10 @@ the chunks around it (compare `archiveInfo(dest).chunks[i].sha256`).
 - **Packing one record per block.** Batches of at least a few dozen records; one record compresses badly.
 - **Untrusted input without limits.** `unpack(b, { maxBytes, maxValues })`, `unpackTable(b, { maxRows, maxTotalBytes })`,
   and `extractFile(..., { maxBytes })` lower than its 20 GiB default when you know the size to expect.
+- **Swallowing a limit as "no data".** `e.code` of `too_many_values`, `too_many_cells` or `too_large` means the data is
+  whole and a limit stopped it: raise `maxValues`, `maxCells` or `maxBytes` when you trust the source.
+- **Assuming codec 7 came back.** `pack` may return another codec than asked (5 where Node ignores dictionaries, 1 for
+  keys with a lone surrogate): always store the `codec` it returns.
 - **Changing a record after `patch(prev, cur)`** and before the patch is packed: the patch holds `cur`'s own values (1.13).
 - **Catching the wrong error.** Bad input is always `FormatError` (with `cause`); anything else is a bug - report it.
 - **Columns of different lengths** need `{ ragged: true }` in `packTable`.

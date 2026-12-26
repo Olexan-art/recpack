@@ -35,17 +35,28 @@ const { rows, cols } = unpackTable(file, { columns: ["clicks"] });              
 **Examples you can run:** [examples/](examples/) - JSON logs shrunk, a daily history kept as patches, one column of a
 100 000-row table read alone, a checked backup; each a whole program of about 20 lines (`node examples/01-shrink-json.mjs`).
 
-## New in 1.13
+## New in 1.14
 
-- **A damaged or cut block is an error, never wrong data**: every compressed frame must be whole and carries a checksum.
-  A date that only looks like one no longer throws.
-- **Faster where it was slow**: varied keys take linear time instead of quadratic, `patch` is about 5 times faster,
-  `orderBy` 2.5 times; a hostile block that took 31 s is refused in 0.1 s.
-- `unpack` and the rest take any `Uint8Array`.
+- **A tiny block cannot take gigabytes**: the default limits follow the size of the block or table. A 21-byte block that
+  asked for 2.8 GB is refused in a millisecond; `maxValues` and `maxCells` set another limit.
+- **Dictionaries on older Node**: Node 22.15-22.18, 23.8-23.11 and 24.0-24.5 ignore them. `pack` writes a block without
+  one there, and reading a block that needs one says which Node to use.
+- **`FormatError` has a `code`** (`too_many_values`, `dictionary_unsupported`...).
 
-Blocks made by 1.12 and 1.13 read the same both ways. Everything in [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md).
+Blocks made by 1.13 and 1.14 read the same both ways. Everything in [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md).
 
 ## Benchmarks
+
+A service's log, 17,000 lines, 3.2 MB as JSON lines (generated, the same on every run). Reproduce: `npm ci && npx tsx
+bench/journal.ts`; give it a `.jsonl` file to measure your own.
+
+| | Size | Smaller than JSON |
+|---|---|---|
+| gzip (default level) | 490 KB | x6.6 |
+| gzip 9 | 454 KB | x7.1 |
+| zstd 9 | 448 KB | x7.2 |
+| **recpack** (the default: columns + zstd 9) | **292 KB** | **x11.1** |
+
 
 Records: 200 real crawled web pages (`test/fixtures/pages-200.jsonl.gz`), batches of 50, every block checked
 byte-exact on the way back. AMD Ryzen 9 8945HS, Node 22.22, Windows 11. Reproduce: `npm ci && npx tsx bench/records.ts`.
@@ -99,7 +110,8 @@ of the content-defined chunks (`cdc`).
   strings as a dictionary, URLs as ids, objects' key orders as shapes. A **profile** names fields that usually equal a
   function of others; it changes the size only, never what comes back.
 - **Safety**: anything wrong with a block, table or archive is a `FormatError`, never another exception; every decoder
-  has limits by default (`maxBytes`, `maxValues`, `maxRows`, `maxTotalBytes`, `maxCells`; `extractFile` stops at 20 GiB unless told
+  has limits by default (`maxBytes`, `maxValues`, `maxRows`, `maxTotalBytes`, `maxCells`; those on values and cells follow the
+  size of the data; `extractFile` stops at 20 GiB unless told
   otherwise). Details: [SECURITY.md](https://github.com/Olexan-art/recpack/blob/main/SECURITY.md).
 
 The byte layout: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FORMAT.md). Changes: [CHANGELOG.md](https://github.com/Olexan-art/recpack/blob/main/CHANGELOG.md). For agents and LLMs:
@@ -108,7 +120,7 @@ The byte layout: [FORMAT.md](https://github.com/Olexan-art/recpack/blob/main/FOR
 ## Develop
 
 ```sh
-npm ci && npm test        # 110 tests; npm run typecheck, npm run lint, npm run build
+npm ci && npm test        # 116 tests; npm run typecheck, npm run lint, npm run build
 ```
 
 Node 22.15 or later (zstd in `node:zlib`). No dependencies. recpack grew out of the GLLmolfar app's crawl store.

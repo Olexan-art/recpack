@@ -12,21 +12,32 @@
 import * as zlib from "node:zlib";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { asBuffer, FormatError, scanJson, wholeFrame } from "./bytes.js";
+import { asBuffer, defaultMaxValues, FormatError, MAX_BLOCK_VALUES, scanJson, tooLarge, wholeFrame } from "./bytes.js";
 import { decodeColumns, encodeColumns, LoneKeyError, PAGE, type Profile, MAX_DEPTH } from "./columns.js";
 
 export const CODEC = { JSON_ZSTD: 1, JSON_BROTLI: 2, COLUMNS_ZSTD: 3, COLUMNS_BROTLI: 4, COLUMNS2_ZSTD: 5, COLUMNS2_BROTLI: 6, COLUMNS2_ZSTD_DICT: 7 } as const;
 export const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
+/**
+ * 1.14: whether this Node uses a zstd dictionary, tried once at start. Node 22.15-22.18, 23.8-23.11 and 24.0-24.5 take
+ * the option and ignore it without a word: what they write reads anywhere, but a block made with a dictionary does not
+ * read there. Tried rather than told from the version, so other builds and runtimes are told right too.
+ */
+export const HAS_ZSTD_DICTIONARY = HAS_ZSTD && (() => {
+  try {
+    const d = Buffer.concat(Array.from({ length: 8 }, (_, i) => createHash("sha256").update("recpack " + i).digest())); // 256 bytes zstd alone cannot shrink
+    const z = zlib.zstdCompressSync(d, { dictionary: d } as zlib.ZstdOptions);
+    return z.length < 128 && zlib.zstdDecompressSync(z, { dictionary: d } as zlib.ZstdOptions).equals(d);
+  } catch { return false; }
+})();
 /** What one block may inflate to, by default: a block from another computer cannot ask for more memory than this. */
 export const MAX_BLOCK_BYTES = 64 * 1024 * 1024;
-/** What one block may make, by default (values, for the columns). */
-export const MAX_BLOCK_VALUES = 20_000_000;
+export { defaultMaxValues, MAX_BLOCK_VALUES };
 
 export interface Packed { codec: number; bytes: Buffer }
 /** 1.13: what unpack takes: the bytes may be any Uint8Array (a blob from node:sqlite), read in place. */
 export interface PackedBytes { codec: number; bytes: Uint8Array }
 export interface PackOptions { codec?: number; profile?: Profile; table?: string[]; /** 1.6: the records are plain JSON already (see encodeColumns) */ normalized?: boolean; /** 1.7: codec 7's dictionary (see makeDictionary) */ dictionary?: Buffer; /** 1.12: the compression level - zstd 1-19 for codecs 1, 3, 5, 7 (9 by default), brotli quality 0-11 for 2, 4, 6 (5 by default). Lower is faster and larger; unpacking is the same */ level?: number }
-export interface UnpackOptions { table?: string[]; maxBytes?: number; maxValues?: number; profiles?: readonly Profile[]; /** 1.7: dictionaries codec 7 blocks may name (besides those registered) */ dictionaries?: readonly Buffer[] }
+export interface UnpackOptions { table?: string[]; /** what the block may inflate to (64 MiB) */ maxBytes?: number; /** the values it may make (1.14: 2 million and 64 a byte of the block, 20 million at most; see defaultMaxValues) */ maxValues?: number; profiles?: readonly Profile[]; /** 1.7: dictionaries codec 7 blocks may name (besides those registered) */ dictionaries?: readonly Buffer[] }
 
 /**
  * 1.4: a codec as a row of the registry: its number, the cap a peer says to show it decodes it ("rp<id>"), and how it
@@ -102,6 +113,11 @@ export function makeDictionary(samples: unknown[], o: { maxBytes?: number; batch
   const all = Buffer.concat(parts);
   return Buffer.from(all.length > max ? all.subarray(all.length - max) : all);
 }
+/**
+ * 1.14: where the dictionary is ignored a block is still tried (one that such a Node wrote holds no reference to it and
+ * reads); when that fails the error says what to do, not only "corrupted".
+ */
+const dictError = (e: unknown) => (HAS_ZSTD_DICTIONARY || tooLarge(e) ? e : new FormatError(`codec 7: this block needs zstd dictionaries, which Node ${process.versions.node} ignores (22.19, 24.6 or later has them), or it is damaged`, { cause: e, code: "dictionary_unsupported" }));
 const ZD = {
   available: HAS_ZSTD,
   compress: (raw: Buffer, o?: PackOptions) => {
@@ -112,8 +128,9 @@ const ZD = {
     if (bytes.length < 8) throw new FormatError("codec 7: short block");
     const id = bytes.subarray(0, 8).toString("hex");
     const d = o?.dictionaries?.find((x) => dictionaryId(x) === id) ?? DICTS.get(id);
-    if (!d) throw new FormatError("codec 7: unknown dictionary " + id);
-    return zlib.zstdDecompressSync(wholeFrame(bytes.subarray(8)), { maxOutputLength: max, dictionary: d } as zlib.ZstdOptions);
+    if (!d) throw new FormatError("codec 7: unknown dictionary " + id, { code: "unknown_dictionary" });
+    const frame = wholeFrame(bytes.subarray(8));
+    try { return zlib.zstdDecompressSync(frame, { maxOutputLength: max, dictionary: d } as zlib.ZstdOptions); } catch (e) { throw dictError(e); }
   },
   // 1.7.1: codec 7 on the thread pool too
   compressAsync: async (raw: Buffer, o?: PackOptions) => {
@@ -123,15 +140,16 @@ const ZD = {
   decompressAsync: async (bytes: Buffer, max: number, o?: UnpackOptions) => {
     if (bytes.length < 8) throw new FormatError("codec 7: short block");
     const id = bytes.subarray(0, 8).toString("hex"), d = o?.dictionaries?.find((x) => dictionaryId(x) === id) ?? DICTS.get(id);
-    if (!d) throw new FormatError("codec 7: unknown dictionary " + id);
-    return (await unzstdAsync!(wholeFrame(bytes.subarray(8)), { maxOutputLength: max, dictionary: d } as zlib.ZstdOptions)) as Buffer;
+    if (!d) throw new FormatError("codec 7: unknown dictionary " + id, { code: "unknown_dictionary" });
+    const frame = wholeFrame(bytes.subarray(8));
+    try { return (await unzstdAsync!(frame, { maxOutputLength: max, dictionary: d } as zlib.ZstdOptions)) as Buffer; } catch (e) { throw dictError(e); }
   },
 };
 const REGISTRY = new Map<number, Codec>();
 for (const c of [{ id: 1, ...lines, ...Z }, { id: 2, ...lines, ...BR }, { id: 3, ...cols(1), ...Z }, { id: 4, ...cols(1), ...BR }, { id: 5, ...cols(2), ...Z }, { id: 6, ...cols(2), ...BR }, { id: 7, ...cols(2), ...ZD }] as Codec[]) REGISTRY.set(c.id, c);
 
-/** What this build decodes, for a handshake: "rp<codec>" (registered codecs join it). */
-export const CAPS: string[] = [...REGISTRY.values()].filter((c) => c.available).map((c) => "rp" + c.id);
+/** What this build decodes, for a handshake: "rp<codec>" (registered codecs join it). 1.14: no "rp7" where Node ignores dictionaries. */
+export const CAPS: string[] = [...REGISTRY.values()].filter((c) => c.available && (c.id !== CODEC.COLUMNS2_ZSTD_DICT || HAS_ZSTD_DICTIONARY)).map((c) => "rp" + c.id);
 /** The order bestCodec prefers. Columns v2 (5, 6) is not preferred by default yet: blocks kept as v1 then travel as they are. */
 export const DEFAULT_PREFERENCE: readonly number[] = [3, 4, 1, 2];
 
@@ -163,23 +181,34 @@ function layout(records: unknown[], o: PackOptions, codec: number): { codec: num
 }
 const defaultCodec = () => (HAS_ZSTD ? CODEC.COLUMNS_ZSTD : CODEC.COLUMNS_BROTLI);
 
-export function pack(records: unknown[], o: PackOptions = {}): Packed {
+/** 1.14: codec 7 where Node ignores the dictionary: codec 5, the same columns without one, which every reader since 1.4 reads. */
+function wanted(o: PackOptions): number {
   const want = o.codec ?? defaultCodec();
+  if (want !== CODEC.COLUMNS2_ZSTD_DICT || !HAS_ZSTD || HAS_ZSTD_DICTIONARY) return want;
+  if (!o.dictionary) throw new FormatError("codec 7 needs a dictionary");
+  return CODEC.COLUMNS2_ZSTD;
+}
+/** 1.14: the limit on values, from the block's own size unless the caller gave one (an application's codec gets the options as they are). */
+const limited = (p: PackedBytes, o: UnpackOptions): UnpackOptions => (p.codec >= 64 || o.maxValues !== undefined ? o : { ...o, maxValues: defaultMaxValues(p.bytes.length) });
+const notInflated = (e: unknown, max: number) => (e instanceof FormatError ? e : tooLarge(e) ? new FormatError(`the block inflates past maxBytes (${max}); raise maxBytes if you trust it`, { cause: e, code: "too_large" }) : new FormatError("not decompressible: " + (e as Error).message, { cause: e }));
+
+export function pack(records: unknown[], o: PackOptions = {}): Packed {
+  const want = wanted(o);
   if (!CAPS.includes("rp" + want)) throw new FormatError("codec " + want + " not available here");
   const { codec, raw } = layout(records, o, want);
   return { codec, bytes: codecOf(codec).compress(raw, o) };
 }
 
 export function unpack(p: PackedBytes, o: UnpackOptions = {}): unknown[] {
-  const c = codecOf(p.codec);
+  const c = codecOf(p.codec), max = o.maxBytes ?? MAX_BLOCK_BYTES;
   let raw: Buffer;
-  try { raw = c.decompress(asBuffer(p.bytes), o.maxBytes ?? MAX_BLOCK_BYTES, o); } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("not decompressible: " + (e as Error).message); }
-  return c.decode(raw, o);
+  try { raw = c.decompress(asBuffer(p.bytes), max, o); } catch (e) { throw notInflated(e, max); }
+  return c.decode(raw, limited(p, o));
 }
 
 /** 1.4: pack with the compression off the main thread (zlib's thread pool); the layout itself is still built here. */
 export async function packAsync(records: unknown[], o: PackOptions = {}): Promise<Packed> {
-  const want = o.codec ?? defaultCodec();
+  const want = wanted(o);
   if (!CAPS.includes("rp" + want)) throw new FormatError("codec " + want + " not available here");
   const { codec, raw } = layout(records, o, want), c = codecOf(codec);
   return { codec, bytes: c.compressAsync ? await c.compressAsync(raw, o) : c.compress(raw, o) };
@@ -188,6 +217,6 @@ export async function packAsync(records: unknown[], o: PackOptions = {}): Promis
 export async function unpackAsync(p: PackedBytes, o: UnpackOptions = {}): Promise<unknown[]> {
   const c = codecOf(p.codec), max = o.maxBytes ?? MAX_BLOCK_BYTES;
   let raw: Buffer;
-  try { raw = c.decompressAsync ? await c.decompressAsync(asBuffer(p.bytes), max, o) : c.decompress(asBuffer(p.bytes), max, o); } catch (e) { if (e instanceof FormatError) throw e; throw new FormatError("not decompressible: " + (e as Error).message); }
-  return c.decode(raw, o);
+  try { raw = c.decompressAsync ? await c.decompressAsync(asBuffer(p.bytes), max, o) : c.decompress(asBuffer(p.bytes), max, o); } catch (e) { throw notInflated(e, max); }
+  return c.decode(raw, limited(p, o));
 }

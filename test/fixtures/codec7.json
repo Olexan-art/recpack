@@ -1,0 +1,44 @@
+{
+ "note": "codec 7 blocks written by recpack 1.13.0: `used` on Node 24.24.0 (the dictionary is used), `ignored` on Node 22.15.0 (which drops the option without a word)",
+ "dictionary": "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",
+ "records": [
+  {
+   "url": "https://site.example/item/190",
+   "title": "Item number 19 of the catalogue",
+   "price": 130,
+   "tags": [
+    "garden",
+    "tools"
+   ]
+  },
+  {
+   "url": "https://site.example/item/109",
+   "title": "Item number 50 of the catalogue",
+   "price": 143,
+   "tags": [
+    "garden",
+    "tools"
+   ]
+  },
+  {
+   "url": "https://site.example/item/28",
+   "title": "Item number 81 of the catalogue",
+   "price": 156,
+   "tags": [
+    "garden",
+    "tools"
+   ]
+  },
+  {
+   "url": "https://site.example/item/947",
+   "title": "Item number 15 of the catalogue",
+   "price": 169,
+   "tags": [
+    "garden",
+    "tools"
+   ]
+  }
+ ],
+ "used": "6BF9fWh5SNMotS/9ZAEA1QAAGAQEBweAcB8QK4wUmi5e0vN1VwHZDByBQOQGllAO",
+ "ignored": "6BF9fWh5SNMotS/9ZAEAfQUAcgooLHBL27bqAsCWWiBwlkamJNNC6QgbMsSaRQbyAihlDSYt5c+0tu1Pc9YrO6UMbLHFFlu53vtucgU8o6VddzejL7qiI7qhnRifxvEqunX+hJ5L/xbuk/FhT7DV9Kw/AaQpzdaSo/nNIYop5/Xpu4orpbEAAKkwz6QZ2bSjkRFafwq9UnYyuMSfZggFMvUvPVZrTEQcJCwQCgYgHihWY21wEAQAYMZAxEBEfhzqDAaWUA4="
+}
