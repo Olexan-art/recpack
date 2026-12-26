@@ -1,8 +1,9 @@
 // Varints, strings and bitmaps over a growing buffer, and a reader that refuses to read past its end.
 
 export class Writer {
-  private b = Buffer.allocUnsafe(1 << 16);
+  private b: Buffer;
   n = 0;
+  constructor(size = 1 << 16) { this.b = Buffer.allocUnsafe(size); }
   private need(k: number) {
     if (this.n + k <= this.b.length) return;
     const nb = Buffer.allocUnsafe(Math.max(this.b.length * 2, this.n + k));

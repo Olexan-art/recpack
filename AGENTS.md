@@ -22,6 +22,9 @@ refuses a larger block unless it is given `maxBytes`), `pack` each batch, write 
 `bytes` with a length prefix, or keep them in a database column pair. Read with `unpack({ codec, bytes })`. Records that
 share a structure (same keys) shrink most; sort them by a key that repeats (site, day) first.
 
+**The smallest block:** `pack(records, { small: true })` (1.15): slower to write, as fast to read. Every reader must have recpack
+1.15 or later; if one may be older, `{ small: true, codec: 3 }`.
+
 **A table of numbers and strings (analytics, logs, prices):** `packTable(columns, { delta: [sortedIntColumns] })`. Read
 one column without the others: `unpackTable(buf, { columns: ["price"] })`; numbers as `Float64Array`:
 `{ typed: true }`. Sort rows first with `reorder(cols, orderBy(cols, ["day", "page"]))` for better compression.

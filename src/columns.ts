@@ -8,6 +8,7 @@
 // Batch:  "R" "P" version | count | table length used | new strings (front-coded) | the records as one object column
 // Column: u8 type, then the type's data (below). Objects keep their key orders as shapes and recurse per key.
 import { createHash } from "node:crypto";
+import { decDec, decInts, decTemplates, decTexts, encDec, encInts, encTemplates, encTexts } from "./columns3.js";
 import { defaultMaxValues, FormatError, LONE_SURROGATE, Reader, Writer, ZIGZAG_MAX, scanJson } from "./bytes.js";
 
 /** Nesting limit: pack refuses records deeper than this (1.11), and a decoder refuses anything deeper, in a JSON column too. */
@@ -30,9 +31,9 @@ export function checkDepth(records: readonly unknown[]) {
   }
 }
 
-const T = { JSON: 0, BOOL: 1, INT: 2, NUM: 3, STR: 4, SDICT: 5, URL: 6, ARR: 7, URLLIST: 8, OBJ: 9, NULLABLE: 10, DERIVE: 11, ISO: 12, RELDATE: 13, HEX: 14, B64: 15 } as const;
-/** Column batch versions: 1 (recpack 1.0) and 2 (1.4: the batch names its profile's and its shared table's hashes). */
-const VERSIONS = [1, 2];
+const T = { JSON: 0, BOOL: 1, INT: 2, NUM: 3, STR: 4, SDICT: 5, URL: 6, ARR: 7, URLLIST: 8, OBJ: 9, NULLABLE: 10, DERIVE: 11, ISO: 12, RELDATE: 13, HEX: 14, B64: 15, INTS: 16, TEXTS: 17, HEXS: 18, B64S: 19, TEMPLATE: 20, DEC: 21, IDS: 22, TIMES: 23 } as const;
+/** Column batch versions: 1 (recpack 1.0), 2 (1.4: the batch names its profile's and its shared table's hashes) and 3 (1.15: also column types 16-23). */
+const VERSIONS = [1, 2, 3];
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 type Obj = { [k: string]: Json };
@@ -147,7 +148,7 @@ export class LoneKeyError extends TypeError {}
 /** ISO times are kept as differences in milliseconds; each difference must stay inside the zigzag range. */
 function isoSteps(ss: string[]): boolean { let p = 0; for (const s of ss) { const m = Date.parse(s); if (Math.abs(m - p) > ZIGZAG_MAX) return false; p = m; } return true; }
 
-interface Ctx { table: string[]; tableMap: Map<string, number>; local: Map<string, number>; localList: string[]; profile: Profile; depth: number }
+interface Ctx { table: string[]; tableMap: Map<string, number>; local: Map<string, number>; localList: string[]; profile: Profile; depth: number; /** 1.15: column types 16-23 may be used */ v3: boolean }
 
 const isPlain = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const URL_RE = /^https?:\/\//;
@@ -256,12 +257,15 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
     encCol(w, vals.filter((v) => v !== null), path, roots ? roots.filter((_, i) => pres[i]) : null, ctx, noDerive); return;
   }
   if (allBool) { w.u8(T.BOOL); w.bits(vals as boolean[]); return; }
+  if (ctx.v3 && allInt) { w.u8(T.INTS); encInts(w, vals as number[]); return; }
+  if (ctx.v3 && allNum) { const at = w.n; w.u8(T.DEC); if (encDec(w, vals as number[])) return; w.n = at; }
   if (allInt) { w.u8(T.INT); for (const v of vals as number[]) w.vs(v); return; }
   if (allNum) { w.u8(T.NUM); for (const v of vals as number[]) w.str(String(v)); return; }
   if (allStr) {
     const ss = vals as string[];
     if (ss.some((s) => LONE_SURROGATE.test(s))) { w.u8(T.JSON); w.str(JSON.stringify(vals)); return; }
     if (ss.every((s) => ISO_RE.test(s) && !Number.isNaN(Date.parse(s)) && new Date(Date.parse(s)).toISOString() === s) && isoSteps(ss)) {
+      if (ctx.v3) { w.u8(T.TIMES); encInts(w, ss.map((s) => Date.parse(s))); return; }
       w.u8(T.ISO); let p = 0; for (const s of ss) { const m = Date.parse(s); w.vs(m - p); p = m; } return;
     }
     const base = ctx.profile.timeBase;
@@ -272,11 +276,15 @@ function encCol(w: Writer, vals: Json[], path: string, roots: (Obj | null)[] | n
       });
       if (d.every((x) => x !== null && Number.isSafeInteger(x) && Math.abs(x) <= ZIGZAG_MAX)) { w.u8(T.RELDATE); for (const x of d) w.vs(x as number); return; }
     }
+    if (ctx.v3 && ss.every((s) => URL_RE.test(s))) { w.u8(T.IDS); encInts(w, ss.map((s) => urlId(ctx, s))); return; }
     if (ss.every((s) => URL_RE.test(s))) { w.u8(T.URL); for (const s of ss) w.vu(urlId(ctx, s)); return; }
+    if (ctx.v3 && ss.every((s) => isHex(s))) { w.u8(T.HEXS); encTexts(w, ss, "hex"); return; }
     if (ss.every((s) => isHex(s))) { w.u8(T.HEX); for (const s of ss) w.bytes(Buffer.from(s, "hex")); return; }
-    if (ss.every((s) => isB64(s) && Buffer.from(s, "base64").toString("base64") === s)) { w.u8(T.B64); for (const s of ss) w.bytes(Buffer.from(s, "base64")); return; }
+    if (ss.every((s) => isB64(s) && Buffer.from(s, "base64").toString("base64") === s)) { if (ctx.v3) { w.u8(T.B64S); encTexts(w, ss, "base64"); return; } w.u8(T.B64); for (const s of ss) w.bytes(Buffer.from(s, "base64")); return; }
     const uniq = new Map<string, number>(); for (const s of ss) if (!uniq.has(s)) uniq.set(s, uniq.size);
+    if (ctx.v3 && uniq.size > 8) { const at = w.n; w.u8(T.TEMPLATE); if (encTemplates(w, ss)) return; w.n = at; }
     if (n >= 4 && uniq.size * 2 <= n) { w.u8(T.SDICT); w.vu(uniq.size); for (const s of uniq.keys()) w.str(s); if (uniq.size > 1) for (const s of ss) w.vu(uniq.get(s)!); return; }
+    if (ctx.v3) { w.u8(T.TEXTS); encTexts(w, ss, "utf8"); return; }
     w.u8(T.STR); for (const s of ss) w.str(s); return;
   }
   if ((allArr || allObj) && (ctx.depth >= MAX_DEPTH || (allObj && (vals as Obj[]).some((o) => Object.keys(o).some((k) => LONE_SURROGATE.test(k)))))) { w.u8(T.JSON); w.str(JSON.stringify(vals)); return; }
@@ -339,6 +347,14 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
       if (!Array.isArray(v) || v.length !== n) throw new FormatError("bad json column"); return v;
     }
     case T.BOOL: { const b = r.bits(n); for (let i = 0; i < n; i++) out[i] = !!b[i]; return out; }
+    case T.INTS: if (!ctx.v3) break; return decInts(r, n);
+    case T.DEC: if (!ctx.v3) break; return decDec(r, n);
+    case T.TEXTS: if (!ctx.v3) break; return decTexts(r, n, "utf8");
+    case T.HEXS: if (!ctx.v3) break; return decTexts(r, n, "hex");
+    case T.B64S: if (!ctx.v3) break; return decTexts(r, n, "base64");
+    case T.TEMPLATE: if (!ctx.v3) break; return decTemplates(r, n);
+    case T.IDS: if (!ctx.v3) break; return decInts(r, n).map(urlOf);
+    case T.TIMES: if (!ctx.v3) break; return decInts(r, n).map((ms) => new Date(ms).toISOString());
     case T.INT: for (let i = 0; i < n; i++) out[i] = r.vs(); return out;
     case T.NUM: for (let i = 0; i < n; i++) { const v = Number(r.str()); if (!Number.isFinite(v)) throw new FormatError("bad number"); out[i] = v; } return out;
     case T.ISO: { let p = 0; for (let i = 0; i < n; i++) { p += r.vs(); out[i] = new Date(p).toISOString(); } return out; }
@@ -387,7 +403,7 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
  * Records to the columnar batch. `table` is a string table both sides already hold (a crawl's addresses, say); a batch
  * refers into it and carries only the strings it adds. Empty: the batch stands alone.
  */
-export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[]; version?: 1 | 2; /** 1.6: the records are already plain JSON (parsed from JSON, no undefined, NaN, Date or class): the copy that makes them so is skipped */ normalized?: boolean } = {}): Buffer {
+export function encodeColumns(records: unknown[], opts: { profile?: Profile; table?: string[]; version?: 1 | 2 | 3; /** 1.6: the records are already plain JSON (parsed from JSON, no undefined, NaN, Date or class): the copy that makes them so is skipped */ normalized?: boolean } = {}): Buffer {
   // the JSON form is what comes back: undefined, NaN, Dates (unless the caller says the records are JSON already)
   // 1.12: no copy when the records are JSON already (most are: parsed from JSON, or built of plain values) - the copy was
   // most of encodeColumns' time; one pass without allocating tells (see jsonExact)
@@ -397,12 +413,12 @@ export function encodeColumns(records: unknown[], opts: { profile?: Profile; tab
   if (!recs.every(isPlain)) throw new TypeError("records must be objects");
   if ((recs as Obj[]).some((o) => Object.keys(o).some((k) => LONE_SURROGATE.test(k)))) throw new LoneKeyError("a record key holds a lone surrogate");
   const table = opts.table ?? [], profile = opts.profile ?? GENERIC;
-  const ctx: Ctx = { table, tableMap: tableMapOf(table), local: new Map(), localList: [], profile, depth: 0 };
+  const ctx: Ctx = { table, tableMap: tableMapOf(table), local: new Map(), localList: [], profile, depth: 0, v3: opts.version === 3 };
   const body = new Writer(); encObj(body, recs as Obj[], "", null, ctx);
   const w = new Writer();
   const version = opts.version ?? 1;
   w.u8(0x52); w.u8(0x50); w.u8(version); w.vu(profile.id); w.vu(recs.length); w.vu(table.length);
-  if (version === 2) { w.raw(profileHash(profile)); w.raw(tableHash(table)); }
+  if (version >= 2) { w.raw(profileHash(profile)); w.raw(tableHash(table)); }
   w.vu(ctx.localList.length);
   let prev = "";
   for (const s of ctx.localList) { let p = 0; const m = Math.min(prev.length, s.length, 255); while (p < m && prev.charCodeAt(p) === s.charCodeAt(p)) p++; if (p > 0 && (s.charCodeAt(p - 1) & 0xfc00) === 0xd800) p--; w.vu(p); w.str(s.slice(p)); prev = s; }
@@ -427,7 +443,7 @@ function decode(buf: Buffer, opts: DecodeColumnsOptions): { records: unknown[]; 
   const n = r.count(), tableLen = r.vu();
   const full = opts.table ?? [];
   if (tableLen > full.length) throw new FormatError("string table too short");
-  if (ver === 2) {
+  if (ver >= 2) {
     const ph = Buffer.from(r.raw(4)), th = Buffer.from(r.raw(8));
     if (!ph.equals(profileHash(profile))) throw new FormatError(`profile ${pid} differs from the one the batch was written with`);
     if (!th.equals(tableHash(full, tableLen))) throw new FormatError("the shared string table differs from the one the batch was written with");
@@ -437,7 +453,7 @@ function decode(buf: Buffer, opts: DecodeColumnsOptions): { records: unknown[]; 
   const localList: string[] = []; let prev = "";
   // a prefix is at most 255 (every encoder since 1.0 writes so): a batch cannot grow a string by more than that a step
   for (let i = 0; i < nl; i++) { const p = r.vu(); if (p > prev.length || p > 255) throw new FormatError("bad prefix"); r.spend(p); /* 1.6: shared prefixes count against the batch's budget too */ prev = prev.slice(0, p) + r.str(); localList.push(prev); }
-  const ctx: Ctx = { table, tableMap: new Map(), local: new Map(), localList, profile, depth: 0 };
+  const ctx: Ctx = { table, tableMap: new Map(), local: new Map(), localList, profile, depth: 0, v3: ver === 3 };
   const records = decObj(r, n, "", null, ctx);
   if (r.left) throw new FormatError("trailing bytes");
   return { records, added: localList };

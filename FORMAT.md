@@ -27,19 +27,21 @@ A block is a codec number carried beside the bytes (a transport puts it in its f
 | 5 | zstd (level 9) of a column batch, version 2 (1.4) |
 | 6 | brotli (quality 5) of a column batch, version 2 (1.4) |
 | 7 | 8 bytes (the dictionary's SHA-256, first 8) then zstd (level 9, with that dictionary) of a column batch, version 2 (1.7) |
+| 8 | zstd of a column batch, version 3 (1.15) |
+| 9 | brotli of a column batch, version 3 (1.15) |
 | 64-255 | an application's own codecs (`registerCodec`) |
 
-Peers say what they decode as `"rp1"`…`"rp6"`; `bestCodec` prefers 3, 4, 1, 2 by default (an order the caller may pass); codecs 5 and 6 are used when asked for. Decoders refuse output past `maxBytes`
+Peers say what they decode as `"rp1"`…`"rp9"`; `bestCodec` prefers 3, 4, 1, 2 by default (an order the caller may pass); the others are used when asked for. Decoders refuse output past `maxBytes`
 (default 64 MiB) and batches making more than `maxValues` values (default since 1.14: 2 million and 64 for each byte of the block, 20
 million at most). Some Node versions ignore zstd dictionaries (22.15-22.18, 23.8-23.11, 24.0-24.5): a codec 7 block written
 there before 1.14 holds a frame without a reference to its dictionary, which is a valid codec 7 block; since 1.14 codec
 5 is written there instead.
 
-## Column batch (codecs 3, 4)
+## Column batch (codecs 3-9)
 
 ```
-"R" "P" | version u8 (1 or 2) | profile id vu | record count vu | shared table length vu
-| version 2 only: profile hash, 4 bytes | shared table hash, 8 bytes
+"R" "P" | version u8 (1, 2 or 3) | profile id vu | record count vu | shared table length vu
+| versions 2 and 3: profile hash, 4 bytes | shared table hash, 8 bytes
 | new strings count vu
 | new strings, front-coded: for each, vu prefix length shared with the previous string, then str of the rest
 | the records, as one object column (below)
@@ -84,6 +86,30 @@ writers kept such values as one JSON column); decoders refuse deeper nesting, in
 | 13 | RELDATE | n × vs seconds from the profile's time base field of the same record (HTTP dates) |
 | 14 | HEX | n × bytes (lowercase hex strings, even length ≥ 8) |
 | 15 | B64 | n × bytes (canonical base64 ≥ 16 chars) |
+
+**Version 3 (1.15)** is version 2 with these types besides; a version 1 or 2 batch must not hold them. "ints(n)" is n integers
+in one of four layouts: `layout u8 | body` (nothing at all for n = 0).
+
+| Layout | Body |
+|---|---|
+| 0 | n × vs |
+| 1 | vs of the first, then (n - 1) × vs differences from the previous |
+| 2 | vs of the least value, width u8 (0-7), then width × n bytes: every (value - least)'s lowest byte, then every next byte |
+| 3 | vs of the first, then layout 2's body for the n - 1 differences |
+
+| Type | Name | Body |
+|---|---|---|
+| 16 | INTS | ints(n) |
+| 17 | TEXTS | ints(n) byte lengths, then the UTF-8 bytes of all values one after another |
+| 18 | HEXS | as 17, the bytes of HEX values |
+| 19 | B64S | as 17, the bytes of B64 values |
+| 20 | TEMPLATE | vu t, t × (str before, str after), if t > 1 ints(n) template ids, ints(n) numbers ≥ 0: the value is before + number + after |
+| 21 | DEC | scale u8 (1-9), ints(n): the value is int / 10^scale |
+| 22 | IDS | ints(n) string ids, as URL |
+| 23 | TIMES | ints(n) milliseconds since 1970, as ISO |
+
+A writer chooses an integer layout by a trial compression, so two builds of zstd may write different bytes for the same
+records; reading does not depend on it.
 
 **JSON fallbacks.** A writer uses type 0 for: strings with a lone surrogate, link lists or objects whose strings or keys
 have one. A top-level key with a lone surrogate cannot be a shape: `pack` then writes JSON lines
