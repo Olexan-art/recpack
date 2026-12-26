@@ -5,7 +5,11 @@ import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants, gunzipSync, gzipSync, zstdCompressSync } from "node:zlib";
 import { CODEC, pack, unpack } from "../src/index.js";
 
-let seed = 1; const rnd = (n: number) => (seed = (seed * 16807) % 2147483647) % n;
+let seed = 1;
+const rnd = (n: number) => {
+  seed = (seed * 16807) % 2147483647;
+  return seed % n;
+};
 const one = <T>(a: readonly T[]) => a[rnd(a.length)]!;
 function journal(n: number) {
   let t = Date.UTC(2026, 10, 1);
