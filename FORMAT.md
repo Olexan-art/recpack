@@ -30,7 +30,10 @@ A block is a codec number carried beside the bytes (a transport puts it in its f
 | 64-255 | an application's own codecs (`registerCodec`) |
 
 Peers say what they decode as `"rp1"`…`"rp6"`; `bestCodec` prefers 3, 4, 1, 2 by default (an order the caller may pass); codecs 5 and 6 are used when asked for. Decoders refuse output past `maxBytes`
-(default 64 MiB) and batches making more than `maxValues` values (default 20 million).
+(default 64 MiB) and batches making more than `maxValues` values (default since 1.14: 2 million and 64 for each byte of the block, 20
+million at most). Some Node versions ignore zstd dictionaries (22.15-22.18, 23.8-23.11, 24.0-24.5): a codec 7 block written
+there before 1.14 holds a frame without a reference to its dictionary, which is a valid codec 7 block; since 1.14 codec
+5 is written there instead.
 
 ## Column batch (codecs 3, 4)
 

@@ -11,7 +11,8 @@ Key facts for code generation:
 - `packTable(cols: Record<string, number[] | string[] | (number|string|boolean|null)[]>, { delta?, ragged?, level?, extra? })` -> `Buffer`;
   `unpackTable(buf, { columns?, typed?, maxRows?, maxTotalBytes? })` -> `{ rows, cols, extra }`.
 - `archiveFile(src, dest, { cdc?: avgBytes })`; `extractFile(archive, dest, { maxBytes?, overwrite? })`; `archiveInfo(archive)`.
-- Every bad input throws `FormatError`. Async variants exist for every heavy call.
+- Every bad input throws `FormatError`; `e.code` is `too_many_values`, `too_many_cells`, `too_large`, `unknown_dictionary` or
+  `dictionary_unsupported` where an option or another Node version helps. Async variants exist for every heavy call.
 
 ## Docs
 

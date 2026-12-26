@@ -17,7 +17,8 @@ test("a table that inflates past maxBytes, or claims more rows than its bytes ho
   const body = zlib.zstdCompressSync(Buffer.from([0, 0, 0]));
   const lenOf = (n: number) => { const b: number[] = []; while (n >= 0x80) { b.push((n & 0x7f) | 0x80); n = Math.floor(n / 128); } b.push(n); return Buffer.from(b); };
   const forged = Buffer.concat([Buffer.from("RPT1"), lenOf(head.length), head, lenOf(body.length), body]);
-  assert.throws(() => unpackTable(forged), /more rows than bytes/);
+  assert.throws(() => unpackTable(forged), /maxCells/); // 1.14: refused by its size already
+  assert.throws(() => unpackTable(forged, { maxCells: 200_000_000 }), /more rows than bytes/);
 });
 
 test("front-coding: a prefix longer than any encoder writes (255) is refused (a few bytes could not make gigabytes)", () => {

@@ -8,7 +8,7 @@
 // Batch:  "R" "P" version | count | table length used | new strings (front-coded) | the records as one object column
 // Column: u8 type, then the type's data (below). Objects keep their key orders as shapes and recurse per key.
 import { createHash } from "node:crypto";
-import { FormatError, LONE_SURROGATE, Reader, Writer, ZIGZAG_MAX, scanJson } from "./bytes.js";
+import { defaultMaxValues, FormatError, LONE_SURROGATE, Reader, Writer, ZIGZAG_MAX, scanJson } from "./bytes.js";
 
 /** Nesting limit: pack refuses records deeper than this (1.11), and a decoder refuses anything deeper, in a JSON column too. */
 export const MAX_DEPTH = 64;
@@ -334,7 +334,7 @@ function decCol(r: Reader, n: number, path: string, roots: (Obj | null)[] | null
       // 1.11: measured before it is parsed - its values against what is left of the block's budget, its nesting against
       // what is left of the 64 levels at this column (one more for the list the column's values are kept in)
       const b = r.bytes();
-      r.spend(scanJson(b, r.remaining, MAX_DEPTH - ctx.depth));
+      r.spend(scanJson(b, r.remaining, MAX_DEPTH - ctx.depth, r.max));
       let v: unknown; try { v = JSON.parse(b.toString("utf8")); } catch { throw new FormatError("bad json column"); }
       if (!Array.isArray(v) || v.length !== n) throw new FormatError("bad json column"); return v;
     }
@@ -410,7 +410,7 @@ export function encodeColumns(records: unknown[], opts: { profile?: Profile; tab
 }
 
 /** The strings a batch added to the table (to extend a shared table once the other side has the batch). */
-export interface DecodeColumnsOptions { table?: string[]; maxValues?: number; /** 1.4: an application's own profiles (ids 64 and up) */ profiles?: readonly Profile[] }
+export interface DecodeColumnsOptions { table?: string[]; /** the values the batch may make (default: defaultMaxValues of its bytes) */ maxValues?: number; /** 1.4: an application's own profiles (ids 64 and up) */ profiles?: readonly Profile[] }
 export function decodeColumns(buf: Buffer, opts: DecodeColumnsOptions = {}): { records: unknown[]; added: string[] } {
   if (opts.profiles?.length) profilesWith(opts.profiles); // a misuse (an id under 64) is the caller's RangeError, not a broken batch
   try { return decode(buf, opts); } catch (e) {
@@ -419,7 +419,7 @@ export function decodeColumns(buf: Buffer, opts: DecodeColumnsOptions = {}): { r
   }
 }
 function decode(buf: Buffer, opts: DecodeColumnsOptions): { records: unknown[]; added: string[] } {
-  const r = new Reader(buf, opts.maxValues);
+  const r = new Reader(buf, opts.maxValues ?? defaultMaxValues(buf.length));
   if (r.u8() !== 0x52 || r.u8() !== 0x50) throw new FormatError("not a recpack column batch");
   const ver = r.u8(); if (!VERSIONS.includes(ver)) throw new FormatError("column version " + ver);
   const pid = r.vu(), known = opts.profiles?.length ? profilesWith(opts.profiles) : PROFILES;
