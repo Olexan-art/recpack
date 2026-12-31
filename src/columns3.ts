@@ -1,7 +1,7 @@
 // The column bodies of batch version 3 (1.15): the parts of a value kept apart, so a compressor sees like beside like.
 // Integers choose their own layout (whole, as differences, byte by byte); texts keep their lengths away from their bytes;
 // strings that end in a number ("/items/2041", "u77") become a few templates and a column of integers.
-import { zstdCompressSync, constants } from "node:zlib";
+import { constants, zstdCompressSync } from "node:zlib";
 import { FormatError, type Reader, Writer, ZIGZAG_MAX } from "./bytes.js";
 
 /** How a column of integers is written: 0 varints, 1 the first and varints of the differences, 2 bytes by place, 3 the first and the differences' bytes by place. */
@@ -25,18 +25,33 @@ const differences = (vals: readonly number[]): number[] | null => {
   for (let i = 1; i < vals.length; i++) { d[i - 1] = vals[i]! - vals[i - 1]!; if (Math.abs(d[i - 1]!) > ZIGZAG_MAX) return null; }
   return d;
 };
-/** What a layout costs once compressed: tried, with zstd's fastest level, on what it would write. */
+/**
+ * What a layout costs once compressed. A long column's is tried, with zstd's fastest level, on what it would write. A short
+ * one's (1.15.2) is estimated: the entropy of its bytes, or its runs of one byte, whichever is less. Starting a compressor
+ * for each of them took a third of the time of `small` in blocks of some dozens of records. The choice is written with the
+ * column, so every reader of version 3 reads either.
+ */
 const FAST = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
-const cost = (w: Writer) => (typeof zstdCompressSync === "function" ? zstdCompressSync(w.view(), FAST).length : w.n);
+const TRIED = 512;
+const cost = (w: Writer, n: number) => (n > TRIED && typeof zstdCompressSync === "function" ? zstdCompressSync(w.view(), FAST).length : estimate(w));
+const SEEN = new Uint32Array(256);
+function estimate(w: Writer): number {
+  const b = w.view(), n = b.length;
+  SEEN.fill(0);
+  let last = -1, runs = 0, bits = 0, kinds = 0;
+  for (let i = 0; i < n; i++) { const x = b[i]!; SEEN[x]!++; if (x === last) runs++; last = x; }
+  for (let i = 0; i < 256; i++) { const k = SEEN[i]!; if (k) { bits += k * Math.log2(n / k); kinds++; } }
+  return Math.min(bits / 8 + kinds / 2, 4 + (n - runs) * 1.5);
+}
 
 export function encInts(w: Writer, vals: readonly number[]) {
   if (!vals.length) return;
   const raw = varints(vals);
   let mode = RAW, best = raw;
   if (vals.length >= SMALL) {
-    const d = differences(vals); let least = cost(raw);
+    const d = differences(vals); let least = cost(raw, vals.length);
     for (const [m, x] of [[PLANES, planes(vals)], [DELTA, d && varints(d)], [DELTA_PLANES, d && planes(d)]] as Array<[number, Writer | null]>) {
-      const c = x ? cost(x) : Number.POSITIVE_INFINITY; if (x && c < least) { least = c; mode = m; best = x; }
+      const c = x ? cost(x, vals.length) : Number.POSITIVE_INFINITY; if (x && c < least) { least = c; mode = m; best = x; }
     }
   }
   w.u8(mode); if (mode === DELTA || mode === DELTA_PLANES) w.vs(vals[0]!);

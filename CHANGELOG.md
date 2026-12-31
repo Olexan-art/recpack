@@ -3,6 +3,17 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
+## 1.15.2 - unreleased
+
+Less work for the same blocks. The formats are the same; what `pack` writes by default is the same byte for byte.
+
+- Writing is some 15-30 % faster in blocks of dozens of records (crawled pages, 50 a block): records with the keys of the one
+  before are recognised without writing their keys out, the depth check makes no lists, lone surrogates are looked for by the
+  engine, and a profile's root records are carried only to the columns that use them. Reading is up to 10 % faster.
+- `small`: the layout of a column of 512 integers or fewer is chosen by an estimate instead of trial compressions. With the
+  above, such blocks are written about a quarter faster. Crawled pages come out 0.1 % larger; logs and orders in large blocks
+  are the same size.
+
 ## 1.15.1 - 2026-12-27
 
 The code and the format are the same as in 1.15.0.
