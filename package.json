@@ -1,6 +1,6 @@
 {
   "name": "@hromada/recpack",
-  "version": "1.15.1",
+  "version": "1.15.2",
   "type": "module",
   "description": "Shrink JSON records, logs and tables 13-18x: 21-49% smaller than JSON + zstd, 25-54% smaller than MessagePack + zstd. Zero dependencies, byte-exact JSON round trip. Columnar format for Node.js with deep deltas and FastCDC archives.",
   "license": "Apache-2.0",
