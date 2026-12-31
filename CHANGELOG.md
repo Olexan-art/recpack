@@ -3,7 +3,7 @@
 Package versions (semver of the API) and format versions are separate: see FORMAT.md. Every format recpack ever wrote
 is read by every later version.
 
-## 1.15.2 - unreleased
+## 1.15.2 - 2026-12-31
 
 Less work for the same blocks. The formats are the same; what `pack` writes by default is the same byte for byte.
 
